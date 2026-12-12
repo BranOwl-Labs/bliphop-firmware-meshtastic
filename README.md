@@ -1,0 +1,79 @@
+# PictoMesh v1 Firmware Support for Heltec MeshPocket (Gen 1, InkHUD)
+
+Static receive-and-render **PictoMesh v1** support for the **Heltec MeshPocket Gen 1** (`nRF52840` + `SX1262` + `2.13"` `250 × 122` 1-bit E-Ink running Meshtastic **InkHUD**).
+
+## What Is Supported (v1 Static Display)
+
+* **Texts (`0x04 TEXT`, `0x22 AUDIO_TRANSCRIPT`):** Scaled crisp 5×7 bitmap font (`1×` / `2×` / `3×`), optional `rot256` rotation, UTF-8 control/Bidi sanitization, auto-contrast + 1 px halo over rasters and Meme style. Audio transcripts render in the right-hand sidebar.
+* **Vector Drawings (`0x01 CANVAS_META`, `0x02 STROKE_DELTA4`, `0x03 STROKE_ABS`, `0x24 BRUSH_STYLE`, `0x08 FRAME_BREAK`):** Thick-capsule strokes, integer quadratic Bézier curve smoothing, eraser restoring the underlying background grid/theme, Sketch/Crayon 1-bit brush styles, and clean Frame-0 isolation for flipbooks.
+* **Stamps (`0x05 STAMP`):** All 24 built-in v1 stamps (`0..23` matching `StampCatalog.kt`) + unknown fallback pre-baked as `24 × 24` 1-bit sprites in Flash (`1,800 B` `.rodata`, `0 B` RAM) with fixed-point inverse-affine scaling and rotation.
+* **Mini-JBIG Images (`0x06 RASTER_START`, `0x07 RASTER_CHUNK`, `0x09 RASTER_REF`, `codec = 2`):** Bit-exact 1/2/3-bit spatial Mini-JBIG decoder (`128×128` 1/2/3-bit & `256×256` 1-bit Thermal, plus Gray-code Plane-0 MSB fallback for oversized multi-bit images), 2×2 Bayer dithering onto 1-bit E-Ink, and full 2D transform blitting.
+* **Unsupported Media (`codec = 0/1`, `0x20/0x21`):** Clean `[PHOTO / ON PHONE]` placeholder and `[Voice Xs]` + transcript caption.
+* **BLE Coexistence:** `PictoMeshModule` listens passively on `PortNum::PRIVATE_APP (256)` and **always returns `ProcessMessage::CONTINUE`** so packets still forward over BLE to the Android PictoMesh app.
+* **Future NACK Readiness:** `pm_reasm` tracks exact received `seq` bitmasks (`0..254`) and exposes `pm_reasm_missing_seqs()` for future standalone NACK TX without changing core structs.
+
+## Static Memory Footprint (`nRF52840` — Zero `malloc`)
+
+| Buffer | Size | Notes |
+| :--- | ---: | :--- |
+| `pm_canvas_t` | `1,952 B` | `122 × 122` 1-bit offscreen canvas |
+| `pm_reasm_t` | `~8.4 KB` | 2 static message slots + shared `4 KB` compressed raster buffer + `512 B` exact byte-coverage bitmap |
+| `pm_scratch_t` (`union`) | `10,240 B` | Shared transient workspace for raw DEFLATE inflate (`2 KB`), 1-bit `256×256` JBIG (`10 KB`), or 2/3-bit `128×128` JBIG (`10 KB`) |
+| **Total Static RAM** | **~20.6 KB** | **0 bytes heap allocation** |
+
+## Directory Layout
+
+* `lib/pictomesh_core/` — Portable C99 library (PlatformIO compatible via `library.json`, zero Meshtastic/Arduino deps).
+* `meshtastic_overlay/` — Drop-in `PictoMeshModule.{h,cpp}` and InkHUD `PictoMeshApplet.{h,cpp}` for `meshtastic/firmware`.
+* `tools/generate_stamps.py` — Regenerates `src/pm_stamps_24x24.h` + `test/stamps_contact_sheet.pbm`.
+* `tools/install_into_meshtastic.ps1` — Copies `lib/pictomesh_core` and `meshtastic_overlay` into a local `meshtastic/firmware` clone.
+* [PORTING_AND_HAZARDS.md](PORTING_AND_HAZARDS.md) — Explicit record of upstream touchpoints, `nRF52840` memory/concurrency hazards, rebase checklist, and porting notes for other Meshtastic devices.
+
+## Running Desktop C99 Verification Tests
+
+1. Regenerate golden wire fixtures from Kotlin (optional, already checked in under `test/fixtures/`):
+   ```powershell
+   gradle :app:testDebugUnitTest --tests "com.pictomesh.app.protocol.FirmwareGoldenFixtureExportTest"
+   ```
+2. Compile and run `test_pictomesh_core.c` (with `gcc`, `clang`, or `python -m ziglang cc`):
+   ```powershell
+   cd firmware/meshpocket/lib/pictomesh_core/test
+   gcc -std=c99 -Wall -Wextra -Werror -I../include -I../src `
+       ../src/pm_inflate.c ../src/pm_wire.c ../src/pm_reasm.c ../src/pm_jbig.c ../src/pm_render.c `
+       test_pictomesh_core.c -o test_pictomesh_core.exe
+   .\test_pictomesh_core.exe
+   ```
+   This verifies bit-exact Mini-JBIG parity against Kotlin across 1/2/3-bit and odd dimensions, tests raw DEFLATE + out-of-order reassembly + `C-1/C-2/C-4/C-16` hardening, and writes `out_*.pbm` canvas renders for visual inspection.
+
+## Building MeshPocket Gen 1 Firmware (`meshtastic/firmware`)
+
+1. Clone upstream Meshtastic firmware:
+   ```powershell
+   git clone https://github.com/meshtastic/firmware.git ..\meshtastic-firmware
+   cd ..\meshtastic-firmware
+   git submodule update --init
+   ```
+2. Copy PictoMesh core & overlay into the clone:
+   ```powershell
+   ..\pictomesh\firmware\meshpocket\tools\install_into_meshtastic.ps1 -MeshtasticDir .
+   ```
+3. Add the **3 small wiring hooks** in `meshtastic-firmware`:
+   * **`variants/nrf52840/heltec_mesh_pocket/platformio.ini`** — under `[env:heltec-mesh-pocket-5000-inkhud]` and `[env:heltec-mesh-pocket-10000-inkhud]`, add `-D USE_PICTOMESH` to `build_flags`.
+   * **`src/modules/Modules.cpp`** — `#include "modules/PictoMeshModule.h"` and inside `setupModules()`:
+     ```cpp
+     #ifdef USE_PICTOMESH
+     new PictoMeshModule();
+     #endif
+     ```
+   * **`variants/nrf52840/heltec_mesh_pocket/nicheGraphics.h`** — `#include "graphics/niche/InkHUD/Applets/User/PictoMeshApplet.h"` and register alongside the existing user applets:
+     ```cpp
+     #ifdef USE_PICTOMESH
+     inkhud->addApplet("PictoMesh", new InkHUD::PictoMeshApplet, true, true);
+     #endif
+     ```
+4. Build and flash UF2 (double-click MeshPocket RST button to mount the UF2 drive):
+   ```powershell
+   pio run -e heltec-mesh-pocket-5000-inkhud
+   # or:
+   pio run -e heltec-mesh-pocket-10000-inkhud
+   ```
