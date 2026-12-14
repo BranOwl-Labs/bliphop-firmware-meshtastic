@@ -85,6 +85,7 @@ typedef struct {
     bool        is_new_message;
     bool        is_complete;
     bool        is_canceled;
+    bool        is_duplicate;
     bool        raster_completed;
 } pm_ingest_result_t;
 

@@ -10,6 +10,7 @@ Static receive-and-render **PictoMesh v1** support for the **Heltec MeshPocket G
 * **Mini-JBIG Images (`0x06 RASTER_START`, `0x07 RASTER_CHUNK`, `0x09 RASTER_REF`, `codec = 2`):** Bit-exact 1/2/3-bit spatial Mini-JBIG decoder (`128×128` 1/2/3-bit & `256×256` 1-bit Thermal, plus Gray-code Plane-0 MSB fallback for oversized multi-bit images), 2×2 Bayer dithering onto 1-bit E-Ink, and full 2D transform blitting.
 * **Unsupported Media (`codec = 0/1`, `0x20/0x21`):** Clean `[PHOTO / ON PHONE]` placeholder and `[Voice Xs]` + transcript caption.
 * **BLE Coexistence:** `PictoMeshModule` listens passively on `PortNum::PRIVATE_APP (256)` and **always returns `ProcessMessage::CONTINUE`** so packets still forward over BLE to the Android PictoMesh app.
+* **Upgraded InkHUD Map & Phone-Pushed Vector Basemap:** Replaces upstream `MapApplet` with self-centered 80th-percentile outlier-proof zoom, dotted radar range rings, proximity marker clustering + hop-based dot hierarchy, and a `<= 4 KB` `PMBM` v1 vector basemap layer (coastlines/rivers, major highways, borders) pushed from Android Radio Settings via local BLE `EXT_CONTROL` (`0x8A..0x8C`) and persisted in `/prefs/pm_basemap.bin`.
 * **Future NACK Readiness:** `pm_reasm` tracks exact received `seq` bitmasks (`0..254`) and exposes `pm_reasm_missing_seqs()` for future standalone NACK TX without changing core structs.
 
 ## Static Memory Footprint (`nRF52840` — Zero `malloc`)

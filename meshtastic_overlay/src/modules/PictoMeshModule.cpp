@@ -5,22 +5,103 @@
 #ifdef USE_PICTOMESH
 
 #include "Channels.h"
+#include "FSCommon.h"
+#include "MeshRadio.h"
+#include "MeshService.h"
 #include "NodeDB.h"
 #include "RTC.h"
+#include "SPILock.h"
+#include "airtime.h"
+#include "gps/GeoCoord.h"
+#include "main.h"
+#include "mesh/RadioLibInterface.h"
+#include "mesh/mesh-pb-constants.h"
 #include "pm_wire.h"
 
+#ifdef MESHTASTIC_INCLUDE_INKHUD
+#include "graphics/niche/InkHUD/InkHUD.h"
+#endif
+
 #include <Arduino.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <vector>
+
+namespace {
+constexpr uint8_t kExtPktType = 6u; /* PM_PKT_EXT_CONTROL */
+
+/* Local phone <-> radio EXT_CONTROL sub-opcodes (0x80..0x8F reserved for local FW RPCs; never RF) */
+constexpr uint8_t kExtCapsQuery         = 0x81u;
+constexpr uint8_t kExtCapsResp          = 0x82u;
+constexpr uint8_t kExtTempPresetSet     = 0x83u;
+constexpr uint8_t kExtTempPresetRevert  = 0x84u;
+constexpr uint8_t kExtQuickPresetCommit = 0x85u;
+constexpr uint8_t kExtPresetAck         = 0x86u;
+constexpr uint8_t kExtScanProbe         = 0x87u;
+constexpr uint8_t kExtSurveyQuery       = 0x88u;
+constexpr uint8_t kExtSurveyResp        = 0x89u;
+constexpr uint8_t kExtBasemapBegin      = 0x8Au;
+constexpr uint8_t kExtBasemapChunk      = 0x8Bu;
+constexpr uint8_t kExtBasemapAck        = 0x8Cu;
+constexpr uint8_t kExtReplyWatchdog     = 0xFFu;
+
+constexpr uint8_t kCapQuickPresetSwitch = 0x01u;
+constexpr uint8_t kCapTempPresetScan    = 0x02u;
+constexpr uint8_t kCapScanProbe         = 0x04u;
+constexpr uint8_t kCapAirspaceSurvey    = 0x08u;
+constexpr uint8_t kCapVectorBasemap     = 0x10u;
+
+constexpr uint8_t kBasemapStateEmpty     = 0x00u;
+constexpr uint8_t kBasemapStateReceiving = 0x01u;
+constexpr uint8_t kBasemapStateLoaded    = 0x02u;
+constexpr uint8_t kBasemapStateCommitted = 0x03u;
+
+constexpr uint8_t kBasemapModeUpload = 0x00u;
+constexpr uint8_t kBasemapModeClear  = 0x01u;
+constexpr uint8_t kBasemapModeQuery  = 0x02u;
+
+static const char *kBasemapFsPath = "/prefs/pm_basemap.bin";
+
+constexpr uint8_t kSurveyFlagResetAfterRead = 0x01u;
+
+constexpr uint8_t kStatusOk                        = 0x00u;
+constexpr uint8_t kStatusInvalidPreset             = 0x01u;
+constexpr uint8_t kStatusRegionBw                  = 0x02u;
+constexpr uint8_t kStatusBusy                      = 0x03u;
+constexpr uint8_t kStatusRegionChangeRequiresReboot = 0x04u;
+constexpr uint8_t kStatusRadioError                = 0x05u;
+
+constexpr uint8_t kTempFlagUsePublicDefault = 0x01u;
+constexpr uint32_t kScanProbeCooldownMs = 15UL * 60UL * 1000UL;
+constexpr uint32_t kQuickCommitDebounceMs = 2000UL;
+
+uint32_t djb2Hash(const char *str)
+{
+    uint32_t h = 5381u;
+    int c;
+    while ((c = (unsigned char)*str++) != 0) {
+        h = ((h << 5) + h) + (uint32_t)c;
+    }
+    return h;
+}
+} // namespace
 
 PictoMeshModule *PictoMeshModule::singleton_ = nullptr;
 
 PictoMeshModule::PictoMeshModule()
-    : SinglePortModule("PictoMesh", meshtastic_PortNum_PRIVATE_APP)
+    : SinglePortModule("PictoMesh", meshtastic_PortNum_PRIVATE_APP),
+      concurrency::OSThread("PictoMeshCtl")
 {
+    /* Allow local phone -> own-radio ToRadio packets (isFromUs && isToUs) for EXT_CONTROL RPCs */
+    loopbackOk = true;
     pm_reasm_init(&reasm_);
     memset(&canvas_, 0, sizeof(canvas_));
+    resetSurveyCounters();
     singleton_ = this;
+    /* Idle watchdog thread until a temporary preset scan is active */
+    setIntervalFromNow(5000);
 }
 
 PictoMeshModule *PictoMeshModule::instance()
@@ -36,6 +117,926 @@ bool PictoMeshModule::isPrivateEncryptedChannel(uint8_t channel_index)
     return ch.settings.psk.size >= 16;
 }
 
+bool PictoMeshModule::isPresetValidForCurrentRegion(meshtastic_Config_LoRaConfig_ModemPreset preset)
+{
+    if (!myRegion) return false;
+    float bw = 0.0f;
+    uint8_t sf = 0, cr = 0;
+    modemPresetToParams(preset, myRegion->wideLora, bw, sf, cr);
+    if (bw <= 0.0f) return false;
+    return (myRegion->freqEnd - myRegion->freqStart) >= (bw / 1000.0f);
+}
+
+bool PictoMeshModule::isRadioBusyTx()
+{
+    return RadioLibInterface::instance && RadioLibInterface::instance->isSending();
+}
+
+uint8_t PictoMeshModule::computeCurrentSlot1Based()
+{
+    if (!myRegion) return (uint8_t)(config.lora.channel_num & 0xFFu);
+    float bw = 0.0f;
+    uint8_t sf = 0, cr = 0;
+    if (config.lora.use_preset) {
+        modemPresetToParams(config.lora.modem_preset, myRegion->wideLora, bw, sf, cr);
+    } else {
+        bw = (config.lora.bandwidth > 0) ? (float)config.lora.bandwidth : 250.0f;
+    }
+    if (bw <= 0.0f) return 0;
+    uint32_t numChannels = (uint32_t)floor((myRegion->freqEnd - myRegion->freqStart) / (myRegion->spacing + (bw / 1000.0f)));
+    if (numChannels == 0) return 0;
+    const char *channelName = channels.getName(channels.getPrimaryIndex());
+    uint32_t zeroBased = (config.lora.channel_num ? (config.lora.channel_num - 1u) : djb2Hash(channelName)) % numChannels;
+    return (uint8_t)((zeroBased + 1u) & 0xFFu);
+}
+
+bool PictoMeshModule::checkReconfigureHealth(meshtastic_CriticalErrorCode prev_err, uint32_t prev_err_addr)
+{
+    const bool new_err = (error_code != meshtastic_CriticalErrorCode_NONE) &&
+                         (error_code != prev_err || error_address != prev_err_addr);
+    if (new_err) {
+        LOG_ERROR("PictoMesh: radio reconfigure raised critical error %d (addr=%lu); scheduling safe reboot",
+                  (int)error_code, (unsigned long)error_address);
+        rebootAtMsec = millis() + 2000UL;
+        return false;
+    }
+    return true;
+}
+
+int32_t PictoMeshModule::runOnce()
+{
+    if (!temp_active_) {
+        scan_probe_window_active_ = false;
+        scan_probe_saw_tx_ = false;
+        return 5000;
+    }
+    const uint32_t now = millis();
+
+    /* Close brief single-probe TX window as soon as the probe finishes TX or window expires */
+    if (scan_probe_window_active_) {
+        const bool tx_now = isRadioBusyTx();
+        if (tx_now) {
+            scan_probe_saw_tx_ = true;
+        }
+        const bool expired = (int32_t)(now - scan_probe_tx_until_ms_) >= 0;
+        if ((scan_probe_saw_tx_ && !tx_now) || expired) {
+            config.lora.tx_enabled = false;
+            scan_probe_window_active_ = false;
+            scan_probe_saw_tx_ = false;
+            LOG_INFO("PictoMesh: closed scan probe TX window (passive RX resumed)");
+        }
+    }
+
+    if ((int32_t)(now - temp_expires_ms_) >= 0) {
+        if (isRadioBusyTx()) {
+            return 250; /* Let any in-flight probe finish cleanly before reverting */
+        }
+        LOG_INFO("PictoMesh: temp preset TTL expired, reverting to home preset");
+        revertTempPreset(kExtReplyWatchdog, 1u, true);
+        return 5000;
+    }
+    return scan_probe_window_active_ ? 200 : 500;
+}
+
+void PictoMeshModule::sendLocalExtReply(uint16_t msg_id, const uint8_t *body, size_t body_len)
+{
+    if (!service || !nodeDB) return;
+    if (7u + body_len > sizeof(meshtastic_Data_payload_t::bytes)) return;
+
+    meshtastic_MeshPacket *p = allocDataPacket();
+    if (!p) return;
+
+    const NodeNum myNum = nodeDB->getNodeNum();
+    p->from = myNum;
+    p->to = myNum;
+    p->want_ack = false;
+    p->hop_limit = 0;
+    p->decoded.portnum = meshtastic_PortNum_PRIVATE_APP;
+
+    uint8_t *out = p->decoded.payload.bytes;
+    out[0] = 0x50u; /* 'P' */
+    out[1] = 0x4Du; /* 'M' */
+    /* ver=1 (0x40) | pktType=6 (0x30) | hasOrigSender=0 | isDirect=1 (0x02) | deflated=0 */
+    out[2] = (uint8_t)((1u << 6) | (kExtPktType << 3) | 0x02u);
+    out[3] = (uint8_t)((msg_id >> 8) & 0xFFu);
+    out[4] = (uint8_t)(msg_id & 0xFFu);
+    out[5] = 0u; /* seq */
+    out[6] = 1u; /* total */
+    if (body_len > 0 && body) {
+        memcpy(out + 7u, body, body_len);
+    }
+    p->decoded.payload.size = (pb_size_t)(7u + body_len);
+
+    service->sendToPhone(p);
+}
+
+void PictoMeshModule::sendCapsReply(uint16_t req_msg_id)
+{
+    const uint8_t home_preset = temp_active_ ? (uint8_t)saved_lora_.modem_preset : (uint8_t)config.lora.modem_preset;
+    const uint8_t max_burst = isPresetValidForCurrentRegion(meshtastic_Config_LoRaConfig_ModemPreset_SHORT_TURBO)
+        ? (uint8_t)meshtastic_Config_LoRaConfig_ModemPreset_SHORT_TURBO
+        : (uint8_t)meshtastic_Config_LoRaConfig_ModemPreset_SHORT_FAST;
+
+    uint8_t resp[10];
+    resp[0] = kExtCapsResp;
+    resp[1] = 1u; /* protoVersion */
+    resp[2] = (uint8_t)(kCapQuickPresetSwitch | kCapTempPresetScan | kCapScanProbe | kCapAirspaceSurvey | kCapVectorBasemap);
+    resp[3] = (uint8_t)config.lora.region;
+    resp[4] = (uint8_t)config.lora.modem_preset;
+    resp[5] = home_preset;
+    resp[6] = temp_active_ ? 1u : 0u;
+    resp[7] = max_burst;
+    resp[8] = computeCurrentSlot1Based();
+    resp[9] = (uint8_t)config.lora.hop_limit;
+    sendLocalExtReply(req_msg_id, resp, sizeof(resp));
+}
+
+void PictoMeshModule::sendPresetAck(uint16_t req_msg_id, uint8_t reply_to_sub, uint8_t status)
+{
+    uint8_t resp[8];
+    resp[0] = kExtPresetAck;
+    resp[1] = reply_to_sub;
+    resp[2] = status;
+    resp[3] = (uint8_t)config.lora.region;
+    resp[4] = (uint8_t)config.lora.modem_preset;
+    resp[5] = computeCurrentSlot1Based();
+    resp[6] = temp_active_ ? 1u : 0u;
+    resp[7] = (uint8_t)config.lora.hop_limit;
+    sendLocalExtReply(req_msg_id, resp, sizeof(resp));
+}
+
+PictoMeshModule::MapViewport PictoMeshModule::computeMapViewport(float aspect)
+{
+    MapViewport vp = {};
+    if (!nodeDB) return vp;
+    if (aspect < 0.5f) aspect = 250.0f / 122.0f;
+
+    meshtastic_NodeInfoLite *ourNode = nodeDB->getMeshNode(nodeDB->getNodeNum());
+    const bool hasSelf = (ourNode && nodeDB->hasValidPosition(ourNode));
+
+    float anchorLat = 0.0f;
+    float anchorLng = 0.0f;
+    if (hasSelf) {
+        anchorLat = ourNode->position.latitude_i * 1e-7f;
+        anchorLng = ourNode->position.longitude_i * 1e-7f;
+    } else {
+        std::vector<float> lats, lngs;
+        for (uint32_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
+            meshtastic_NodeInfoLite *n = nodeDB->getMeshNodeByIndex(i);
+            if (!nodeDB->hasValidPosition(n)) continue;
+            lats.push_back(n->position.latitude_i * 1e-7f);
+            lngs.push_back(n->position.longitude_i * 1e-7f);
+        }
+        if (lats.empty()) return vp;
+        std::sort(lats.begin(), lats.end());
+        std::sort(lngs.begin(), lngs.end());
+        anchorLat = lats[lats.size() / 2];
+        anchorLng = lngs[lngs.size() / 2];
+    }
+
+    struct Pt {
+        float em;
+        float nm;
+        float dist;
+    };
+    std::vector<Pt> allPts, directPts;
+    for (uint32_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
+        meshtastic_NodeInfoLite *n = nodeDB->getMeshNodeByIndex(i);
+        if (!nodeDB->hasValidPosition(n)) continue;
+        if (n->num == nodeDB->getNodeNum()) continue;
+        float nLat = n->position.latitude_i * 1e-7f;
+        float nLng = n->position.longitude_i * 1e-7f;
+        float d = GeoCoord::latLongToMeter(anchorLat, anchorLng, nLat, nLng);
+        float b = GeoCoord::bearing(anchorLat, anchorLng, nLat, nLng);
+        Pt pt = {sinf(b) * d, cosf(b) * d, d};
+        allPts.push_back(pt);
+        if (n->is_favorite || (n->has_hops_away && n->hops_away <= 1u)) {
+            directPts.push_back(pt);
+        }
+    }
+
+    const std::vector<Pt> &pool = (directPts.size() >= 2u) ? directPts : allPts;
+    if (pool.empty()) {
+        vp.valid = true;
+        vp.center_lat_e7 = (int32_t)lroundf(anchorLat * 1e7f);
+        vp.center_lng_e7 = (int32_t)lroundf(anchorLng * 1e7f);
+        vp.half_w_m = 6000u;
+        vp.half_h_m = (uint16_t)lroundf(6000.0f / aspect);
+        return vp;
+    }
+
+    std::vector<float> dists;
+    dists.reserve(pool.size());
+    for (const Pt &p : pool) dists.push_back(p.dist);
+    std::sort(dists.begin(), dists.end());
+    const float fence = std::max(dists[dists.size() / 2] * 2.5f, 5000.0f);
+
+    float minE = hasSelf ? 0.0f : 1e9f;
+    float maxE = hasSelf ? 0.0f : -1e9f;
+    float minN = hasSelf ? 0.0f : 1e9f;
+    float maxN = hasSelf ? 0.0f : -1e9f;
+    bool any = hasSelf;
+    for (const Pt &p : pool) {
+        if (p.dist <= fence) {
+            minE = std::min(minE, p.em);
+            maxE = std::max(maxE, p.em);
+            minN = std::min(minN, p.nm);
+            maxN = std::max(maxN, p.nm);
+            any = true;
+        }
+    }
+    if (!any) return vp;
+
+    const float midE = (minE + maxE) * 0.5f;
+    const float midN = (minN + maxN) * 0.5f;
+    const float latRad = anchorLat * (3.14159265f / 180.0f);
+    const float mPerDegLat = 111132.92f - 559.82f * cosf(2.0f * latRad);
+    const float mPerDegLon = std::max(1000.0f, 111412.84f * cosf(latRad));
+    const float cLat = anchorLat + (midN / mPerDegLat);
+    const float cLng = anchorLng + (midE / mPerDegLon);
+
+    float outW = std::max(2400.0f, (maxE - minE) * 1.18f);
+    float outH = std::max(1200.0f, (maxN - minN) * 1.18f);
+    if (outW / outH > aspect) {
+        outH = outW / aspect;
+    } else {
+        outW = outH * aspect;
+    }
+
+    uint32_t hw = (uint32_t)lroundf(outW * 0.5f);
+    uint32_t hh = (uint32_t)lroundf(outH * 0.5f);
+    if (hw > 60000u) hw = 60000u;
+    if (hh > 45000u) hh = 45000u;
+
+    vp.valid = true;
+    vp.center_lat_e7 = (int32_t)lroundf(cLat * 1e7f);
+    vp.center_lng_e7 = (int32_t)lroundf(cLng * 1e7f);
+    vp.half_w_m = (uint16_t)hw;
+    vp.half_h_m = (uint16_t)hh;
+    return vp;
+}
+
+void PictoMeshModule::setLastRenderedViewport(float center_lat, float center_lng, uint32_t width_m, uint32_t height_m)
+{
+    last_view_.valid = (width_m >= 500u && height_m >= 250u && (center_lat != 0.0f || center_lng != 0.0f));
+    last_view_.center_lat_e7 = (int32_t)lroundf(center_lat * 1e7f);
+    last_view_.center_lng_e7 = (int32_t)lroundf(center_lng * 1e7f);
+    uint32_t hw = width_m / 2u;
+    uint32_t hh = height_m / 2u;
+    last_view_.half_w_m = (uint16_t)((hw > 60000u) ? 60000u : hw);
+    last_view_.half_h_m = (uint16_t)((hh > 45000u) ? 45000u : hh);
+}
+
+void PictoMeshModule::sendBasemapAck(uint16_t req_msg_id, uint8_t status, uint8_t state, uint16_t offset_or_total)
+{
+    /* Prefer the exact viewport last rendered on screen (handles both Map and Favorites Map!),
+     * falling back to computing directly from nodeDB if MapApplet hasn't rendered yet since boot. */
+    MapViewport vp = last_view_.valid ? last_view_ : computeMapViewport(250.0f / 122.0f);
+
+    uint8_t resp[21];
+    const uint16_t feats = basemap_valid_ ? basemap_hdr_.feature_count : 0u;
+    const uint16_t radius = basemap_valid_ ? basemap_hdr_.radius_m : 0u;
+    resp[0] = kExtBasemapAck;
+    resp[1] = status;
+    resp[2] = state;
+    resp[3] = (uint8_t)((offset_or_total >> 8) & 0xFFu);
+    resp[4] = (uint8_t)(offset_or_total & 0xFFu);
+    resp[5] = (uint8_t)((feats >> 8) & 0xFFu);
+    resp[6] = (uint8_t)(feats & 0xFFu);
+    resp[7] = (uint8_t)((radius >> 8) & 0xFFu);
+    resp[8] = (uint8_t)(radius & 0xFFu);
+
+    const uint32_t lat_u = vp.valid ? (uint32_t)vp.center_lat_e7 : 0u;
+    const uint32_t lng_u = vp.valid ? (uint32_t)vp.center_lng_e7 : 0u;
+    resp[9]  = (uint8_t)((lat_u >> 24) & 0xFFu);
+    resp[10] = (uint8_t)((lat_u >> 16) & 0xFFu);
+    resp[11] = (uint8_t)((lat_u >> 8) & 0xFFu);
+    resp[12] = (uint8_t)(lat_u & 0xFFu);
+    resp[13] = (uint8_t)((lng_u >> 24) & 0xFFu);
+    resp[14] = (uint8_t)((lng_u >> 16) & 0xFFu);
+    resp[15] = (uint8_t)((lng_u >> 8) & 0xFFu);
+    resp[16] = (uint8_t)(lng_u & 0xFFu);
+    resp[17] = (uint8_t)((vp.half_w_m >> 8) & 0xFFu);
+    resp[18] = (uint8_t)(vp.half_w_m & 0xFFu);
+    resp[19] = (uint8_t)((vp.half_h_m >> 8) & 0xFFu);
+    resp[20] = (uint8_t)(vp.half_h_m & 0xFFu);
+    sendLocalExtReply(req_msg_id, resp, sizeof(resp));
+}
+
+void PictoMeshModule::loadBasemapFromFs()
+{
+    basemap_fs_checked_ = true;
+#ifdef FSCom
+    concurrency::LockGuard g(spiLock);
+    if (!FSCom.exists(kBasemapFsPath)) {
+        return;
+    }
+    File f = FSCom.open(kBasemapFsPath, FILE_O_READ);
+    if (!f) {
+        return;
+    }
+    size_t sz = (size_t)f.size();
+    if (sz >= PM_BASEMAP_HEADER_BYTES && sz <= PM_BASEMAP_MAX_BYTES) {
+        size_t n = f.read(basemap_buf_, sz);
+        pm_basemap_header_t hdr = {};
+        if (n == sz && pm_basemap_validate(basemap_buf_, n, &hdr)) {
+            basemap_len_ = (uint16_t)n;
+            basemap_hdr_ = hdr;
+            basemap_valid_ = true;
+            basemap_revision_++;
+            LOG_INFO("PictoMesh: loaded vector basemap (%u B, %u features, r=%um)",
+                     (unsigned)basemap_len_, (unsigned)hdr.feature_count, (unsigned)hdr.radius_m);
+        }
+    }
+    f.close();
+#endif
+}
+
+bool PictoMeshModule::saveBasemapToFs()
+{
+#ifdef FSCom
+    if (!basemap_valid_ || basemap_len_ < PM_BASEMAP_HEADER_BYTES) return false;
+    concurrency::LockGuard g(spiLock);
+    if (FSCom.exists(kBasemapFsPath)) {
+        FSCom.remove(kBasemapFsPath);
+    }
+    File f = FSCom.open(kBasemapFsPath, FILE_O_WRITE);
+    if (!f) {
+        LOG_ERROR("PictoMesh: failed to open %s for write", kBasemapFsPath);
+        return false;
+    }
+    size_t written = f.write(basemap_buf_, basemap_len_);
+    f.flush();
+    f.close();
+    if (written != basemap_len_) {
+        FSCom.remove(kBasemapFsPath);
+        return false;
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+void PictoMeshModule::clearBasemap(bool remove_fs)
+{
+    basemap_valid_ = false;
+    basemap_len_ = 0;
+    memset(&basemap_hdr_, 0, sizeof(basemap_hdr_));
+    bm_rx_active_ = false;
+    bm_rx_expected_len_ = 0;
+    bm_rx_received_len_ = 0;
+    bm_rx_expected_crc_ = 0;
+    basemap_revision_++;
+#ifdef FSCom
+    if (remove_fs) {
+        concurrency::LockGuard g(spiLock);
+        if (FSCom.exists(kBasemapFsPath)) {
+            FSCom.remove(kBasemapFsPath);
+        }
+    }
+#else
+    (void)remove_fs;
+#endif
+}
+
+const uint8_t *PictoMeshModule::basemapData(size_t *len_out, pm_basemap_header_t *hdr_out)
+{
+    if (!basemap_fs_checked_ && !bm_rx_active_) {
+        loadBasemapFromFs();
+    }
+    if (!basemap_valid_ || basemap_len_ < PM_BASEMAP_HEADER_BYTES) {
+        if (len_out) *len_out = 0;
+        return nullptr;
+    }
+    if (len_out) *len_out = basemap_len_;
+    if (hdr_out) *hdr_out = basemap_hdr_;
+    return basemap_buf_;
+}
+
+void PictoMeshModule::resetSurveyCounters()
+{
+    memset(&survey_, 0, sizeof(survey_));
+    survey_.started_ms = millis();
+    survey_.rx_bad_base = RadioLibInterface::instance ? RadioLibInterface::instance->rxBad : 0u;
+}
+
+void PictoMeshModule::observeAirspacePacket(const meshtastic_MeshPacket *p, bool is_duplicate, uint32_t toa_ms)
+{
+    if (singleton_ && p) {
+        singleton_->recordAirspacePacket(p, is_duplicate, toa_ms);
+    }
+}
+
+void PictoMeshModule::recordAirspacePacket(const meshtastic_MeshPacket *p, bool is_duplicate, uint32_t toa_ms)
+{
+    if (!p) return;
+    if (nodeDB && p->from == nodeDB->getNodeNum()) return;
+
+    survey_.total_rx_pkts++;
+    survey_.total_rx_toa_ms += toa_ms;
+
+    if (p->hop_start > 0u && p->hop_limit < p->hop_start) {
+        survey_.rebroadcast_pkts++;
+        survey_.rebroadcast_toa_ms += toa_ms;
+    }
+    if (p->via_mqtt) {
+        survey_.via_mqtt_pkts++;
+    }
+
+    if (is_duplicate) {
+        survey_.dup_pkts++;
+        survey_.dup_toa_ms += toa_ms;
+        return;
+    }
+
+    const bool is_bcast = isBroadcast(p->to);
+    if (p->which_payload_variant == meshtastic_MeshPacket_decoded_tag) {
+        if (!is_bcast) {
+            survey_.direct_unicast_pkts++;
+        } else if (isPrivateEncryptedChannel(p->channel)) {
+            survey_.private_group_pkts++;
+        } else {
+            survey_.public_broadcast_pkts++;
+        }
+
+        const meshtastic_PortNum port = p->decoded.portnum;
+        if (port == meshtastic_PortNum_PRIVATE_APP &&
+            pm_is_picto_packet(p->decoded.payload.bytes, p->decoded.payload.size)) {
+            survey_.pictomesh_pkts++;
+            survey_.pictomesh_toa_ms += toa_ms;
+        } else if (port == meshtastic_PortNum_TEXT_MESSAGE_APP ||
+                   port == meshtastic_PortNum_TEXT_MESSAGE_COMPRESSED_APP ||
+                   port == meshtastic_PortNum_ALERT_APP) {
+            survey_.text_pkts++;
+            survey_.text_toa_ms += toa_ms;
+        } else if (port == meshtastic_PortNum_TELEMETRY_APP) {
+            survey_.telemetry_pkts++;
+            survey_.telemetry_toa_ms += toa_ms;
+        } else if (port == meshtastic_PortNum_POSITION_APP ||
+                   port == meshtastic_PortNum_WAYPOINT_APP) {
+            survey_.position_pkts++;
+            survey_.position_toa_ms += toa_ms;
+        } else if (port == meshtastic_PortNum_NODEINFO_APP ||
+                   port == meshtastic_PortNum_NODE_STATUS_APP) {
+            survey_.nodeinfo_pkts++;
+            survey_.nodeinfo_toa_ms += toa_ms;
+        } else if (port == meshtastic_PortNum_ROUTING_APP ||
+                   port == meshtastic_PortNum_TRACEROUTE_APP ||
+                   port == meshtastic_PortNum_ADMIN_APP ||
+                   port == meshtastic_PortNum_STORE_FORWARD_APP ||
+                   port == meshtastic_PortNum_NEIGHBORINFO_APP ||
+                   port == meshtastic_PortNum_KEY_VERIFICATION_APP) {
+            survey_.control_pkts++;
+            survey_.control_toa_ms += toa_ms;
+        } else {
+            survey_.other_decoded_pkts++;
+            survey_.other_decoded_toa_ms += toa_ms;
+        }
+    } else {
+        /* Could not decrypt with our channel keys -> foreign encrypted group or foreign PKI DM */
+        if (!is_bcast) {
+            survey_.direct_unicast_pkts++;
+        } else {
+            survey_.private_group_pkts++;
+        }
+        survey_.foreign_enc_pkts++;
+        survey_.foreign_enc_toa_ms += toa_ms;
+    }
+}
+
+static void putBe32(uint8_t *dst, uint32_t v)
+{
+    dst[0] = (uint8_t)((v >> 24) & 0xFFu);
+    dst[1] = (uint8_t)((v >> 16) & 0xFFu);
+    dst[2] = (uint8_t)((v >> 8) & 0xFFu);
+    dst[3] = (uint8_t)(v & 0xFFu);
+}
+
+void PictoMeshModule::sendSurveyReply(uint16_t req_msg_id, bool reset_after_read)
+{
+    const uint32_t now = millis();
+    const uint32_t window_sec = (uint32_t)(now - survey_.started_ms) / 1000UL;
+    const uint32_t cur_rx_bad = RadioLibInterface::instance ? RadioLibInterface::instance->rxBad : survey_.rx_bad_base;
+    const uint32_t rx_bad_delta = (cur_rx_bad >= survey_.rx_bad_base) ? (cur_rx_bad - survey_.rx_bad_base) : 0u;
+
+    uint8_t resp[118];
+    resp[0] = kExtSurveyResp;
+    resp[1] = 1u; /* version */
+    resp[2] = (uint8_t)config.lora.region;
+    resp[3] = (uint8_t)config.lora.modem_preset;
+    resp[4] = computeCurrentSlot1Based();
+    resp[5] = temp_active_ ? 1u : 0u;
+
+    putBe32(resp + 6,   window_sec);
+    putBe32(resp + 10,  survey_.total_rx_pkts);
+    putBe32(resp + 14,  survey_.total_rx_toa_ms);
+    putBe32(resp + 18,  rx_bad_delta);
+    putBe32(resp + 22,  survey_.dup_pkts);
+    putBe32(resp + 26,  survey_.dup_toa_ms);
+    putBe32(resp + 30,  survey_.rebroadcast_pkts);
+    putBe32(resp + 34,  survey_.rebroadcast_toa_ms);
+    putBe32(resp + 38,  survey_.public_broadcast_pkts);
+    putBe32(resp + 42,  survey_.private_group_pkts);
+    putBe32(resp + 46,  survey_.direct_unicast_pkts);
+    putBe32(resp + 50,  survey_.via_mqtt_pkts);
+    putBe32(resp + 54,  survey_.pictomesh_pkts);
+    putBe32(resp + 58,  survey_.pictomesh_toa_ms);
+    putBe32(resp + 62,  survey_.text_pkts);
+    putBe32(resp + 66,  survey_.text_toa_ms);
+    putBe32(resp + 70,  survey_.telemetry_pkts);
+    putBe32(resp + 74,  survey_.telemetry_toa_ms);
+    putBe32(resp + 78,  survey_.position_pkts);
+    putBe32(resp + 82,  survey_.position_toa_ms);
+    putBe32(resp + 86,  survey_.nodeinfo_pkts);
+    putBe32(resp + 90,  survey_.nodeinfo_toa_ms);
+    putBe32(resp + 94,  survey_.control_pkts);
+    putBe32(resp + 98,  survey_.control_toa_ms);
+    putBe32(resp + 102, survey_.foreign_enc_pkts);
+    putBe32(resp + 106, survey_.foreign_enc_toa_ms);
+    putBe32(resp + 110, survey_.other_decoded_pkts);
+    putBe32(resp + 114, survey_.other_decoded_toa_ms);
+
+    sendLocalExtReply(req_msg_id, resp, sizeof(resp));
+    if (reset_after_read) {
+        resetSurveyCounters();
+    }
+}
+
+void PictoMeshModule::revertTempPreset(uint8_t reply_to_sub, uint16_t req_msg_id, bool notify_phone)
+{
+    uint8_t status = kStatusOk;
+    if (temp_active_) {
+        config.lora = saved_lora_;
+        meshtastic_Channel &primary = channels.getByIndex(saved_primary_ch_index_);
+        primary = saved_primary_ch_;
+        temp_active_ = false;
+        temp_expires_ms_ = 0;
+        scan_probe_window_active_ = false;
+        scan_probe_saw_tx_ = false;
+
+        const auto prev_err = error_code;
+        const uint32_t prev_err_addr = error_address;
+        channels.onConfigChanged();
+        initRegion();
+        if (service) {
+            service->configChanged.notifyObservers(NULL);
+        }
+        if (!checkReconfigureHealth(prev_err, prev_err_addr)) {
+            status = kStatusRadioError;
+        }
+        LOG_INFO("PictoMesh: reverted RAM preset to %u (slot=%u, tx=%d)", (unsigned)config.lora.modem_preset,
+                 (unsigned)computeCurrentSlot1Based(), (int)config.lora.tx_enabled);
+    }
+    if (notify_phone) {
+        sendPresetAck(req_msg_id, reply_to_sub, status);
+    }
+}
+
+void PictoMeshModule::handleLocalExtControl(uint16_t req_msg_id, const uint8_t *body, size_t body_len)
+{
+    if (!body || body_len < 1u) return;
+    const uint8_t sub = body[0];
+
+    if (sub == kExtCapsQuery) {
+        sendCapsReply(req_msg_id);
+        return;
+    }
+
+    if (sub == kExtSurveyQuery) {
+        const bool reset_after = (body_len >= 2u) && ((body[1] & kSurveyFlagResetAfterRead) != 0u);
+        sendSurveyReply(req_msg_id, reset_after);
+        return;
+    }
+
+    if (sub == kExtTempPresetRevert) {
+        if (isRadioBusyTx()) {
+            sendPresetAck(req_msg_id, kExtTempPresetRevert, kStatusBusy);
+            return;
+        }
+        revertTempPreset(kExtTempPresetRevert, req_msg_id, true);
+        return;
+    }
+
+    if (sub == kExtTempPresetSet) {
+        if (body_len < 6u) {
+            sendPresetAck(req_msg_id, kExtTempPresetSet, kStatusInvalidPreset);
+            return;
+        }
+        if (config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET) {
+            sendPresetAck(req_msg_id, kExtTempPresetSet, kStatusRegionChangeRequiresReboot);
+            return;
+        }
+        if (isRadioBusyTx()) {
+            sendPresetAck(req_msg_id, kExtTempPresetSet, kStatusBusy);
+            return;
+        }
+        const uint8_t raw_preset = body[1];
+        const uint8_t req_slot = body[2];
+        const uint8_t flags = body[3];
+        uint16_t ttl_sec = (uint16_t)(((uint16_t)body[4] << 8) | body[5]);
+        if (ttl_sec < 5u) ttl_sec = 5u;
+        if (ttl_sec > 90u) ttl_sec = 90u;
+
+        if (raw_preset > 9u) {
+            sendPresetAck(req_msg_id, kExtTempPresetSet, kStatusInvalidPreset);
+            return;
+        }
+        const auto target_preset = (meshtastic_Config_LoRaConfig_ModemPreset)raw_preset;
+        if (!isPresetValidForCurrentRegion(target_preset)) {
+            sendPresetAck(req_msg_id, kExtTempPresetSet, kStatusRegionBw);
+            return;
+        }
+
+        if (!temp_active_) {
+            saved_lora_ = config.lora;
+            saved_primary_ch_index_ = channels.getPrimaryIndex();
+            saved_primary_ch_ = channels.getByIndex(saved_primary_ch_index_);
+            temp_active_ = true;
+        }
+
+        /* Hardening Guard 1: strictly passive RX-only during temp dwells (zero accidental rebroadcasts/telemetry) */
+        scan_probe_window_active_ = false;
+        scan_probe_saw_tx_ = false;
+        config.lora.tx_enabled = false;
+        config.lora.use_preset = true;
+        config.lora.modem_preset = target_preset;
+        config.lora.channel_num = req_slot; /* 0 = preset default public slot */
+
+        if ((flags & kTempFlagUsePublicDefault) != 0u) {
+            meshtastic_Channel &primary = channels.getByIndex(saved_primary_ch_index_);
+            primary.settings.name[0] = '\0';
+            primary.settings.psk.size = 1;
+            primary.settings.psk.bytes[0] = 1u; /* Default AQ== public key (RAM only) */
+        }
+
+        const auto prev_err = error_code;
+        const uint32_t prev_err_addr = error_address;
+        channels.onConfigChanged();
+        if (service) {
+            service->configChanged.notifyObservers(NULL);
+        }
+        if (!checkReconfigureHealth(prev_err, prev_err_addr)) {
+            sendPresetAck(req_msg_id, kExtTempPresetSet, kStatusRadioError);
+            return;
+        }
+        temp_expires_ms_ = millis() + ((uint32_t)ttl_sec * 1000UL);
+        setIntervalFromNow(500);
+
+        LOG_INFO("PictoMesh: RAM passive temp preset=%u slot=%u ttl=%us", (unsigned)raw_preset,
+                 (unsigned)computeCurrentSlot1Based(), (unsigned)ttl_sec);
+        sendPresetAck(req_msg_id, kExtTempPresetSet, kStatusOk);
+        return;
+    }
+
+    if (sub == kExtScanProbe) {
+        /* Polite 1-shot hop_limit=1 NODEINFO(want_response=true) probe allowed ONLY during active temp scan */
+        if (!temp_active_ || !saved_lora_.tx_enabled || !service || !nodeDB) {
+            sendPresetAck(req_msg_id, kExtScanProbe, kStatusInvalidPreset);
+            return;
+        }
+        if (isRadioBusyTx()) {
+            sendPresetAck(req_msg_id, kExtScanProbe, kStatusBusy);
+            return;
+        }
+        if (airTime && (!airTime->isTxAllowedChannelUtil(false) || !airTime->isTxAllowedAirUtil())) {
+            LOG_INFO("PictoMesh: skipped scan probe due to airtime/duty-cycle limit");
+            sendPresetAck(req_msg_id, kExtScanProbe, kStatusBusy);
+            return;
+        }
+        const uint8_t cur_preset = (uint8_t)config.lora.modem_preset;
+        const uint32_t now_probe_ms = millis();
+        if (cur_preset < 10u && last_probe_ms_by_preset_[cur_preset] != 0u &&
+            (uint32_t)(now_probe_ms - last_probe_ms_by_preset_[cur_preset]) < kScanProbeCooldownMs) {
+            LOG_INFO("PictoMesh: preset=%u probed <15m ago; keeping sweep silent", (unsigned)cur_preset);
+            sendPresetAck(req_msg_id, kExtScanProbe, kStatusBusy);
+            return;
+        }
+
+        meshtastic_MeshPacket *p = router ? router->allocForSending() : nullptr;
+        if (!p) {
+            sendPresetAck(req_msg_id, kExtScanProbe, kStatusBusy);
+            return;
+        }
+
+        meshtastic_User u = owner;
+        if (u.is_licensed && u.public_key.size > 0) {
+            memset(u.public_key.bytes, 0, sizeof(u.public_key.bytes));
+            u.public_key.size = 0;
+        }
+        snprintf(u.id, sizeof(u.id), "%s", nodeDB->getNodeId().c_str());
+
+        p->to = NODENUM_BROADCAST;
+        p->channel = saved_primary_ch_index_;
+        p->hop_limit = 1;
+        p->want_ack = false;
+        p->priority = meshtastic_MeshPacket_Priority_DEFAULT;
+        p->which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+        p->decoded.portnum = meshtastic_PortNum_NODEINFO_APP;
+        p->decoded.want_response = true;
+        p->decoded.payload.size = (pb_size_t)pb_encode_to_bytes(
+            p->decoded.payload.bytes, sizeof(p->decoded.payload.bytes), &meshtastic_User_msg, &u);
+
+        /* Open brief TX window strictly for this 1 probe; runOnce() closes tx_enabled=false right after TX */
+        const uint32_t window_ms =
+            (config.lora.modem_preset == meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST ||
+             config.lora.modem_preset == meshtastic_Config_LoRaConfig_ModemPreset_LONG_MODERATE ||
+             config.lora.modem_preset == meshtastic_Config_LoRaConfig_ModemPreset_LONG_SLOW)
+                ? 4500UL
+                : 2200UL;
+        config.lora.tx_enabled = true;
+        scan_probe_window_active_ = true;
+        scan_probe_saw_tx_ = false;
+        scan_probe_tx_until_ms_ = millis() + window_ms;
+        setIntervalFromNow(200);
+
+        service->sendToMesh(p);
+        if (cur_preset < 10u) {
+            last_probe_ms_by_preset_[cur_preset] = now_probe_ms ? now_probe_ms : 1u;
+        }
+        LOG_INFO("PictoMesh: sent 1-hop scan NODEINFO probe on preset=%u (tx window=%lums)",
+                 (unsigned)config.lora.modem_preset, (unsigned long)window_ms);
+        sendPresetAck(req_msg_id, kExtScanProbe, kStatusOk);
+        return;
+    }
+
+    if (sub == kExtQuickPresetCommit) {
+        if (body_len < 5u) {
+            sendPresetAck(req_msg_id, kExtQuickPresetCommit, kStatusInvalidPreset);
+            return;
+        }
+        const uint8_t req_region = body[1];
+        const uint8_t raw_preset = body[2];
+        const uint8_t req_hop = body[3];
+        const uint8_t req_slot = body[4];
+
+        if (raw_preset > 9u) {
+            sendPresetAck(req_msg_id, kExtQuickPresetCommit, kStatusInvalidPreset);
+            return;
+        }
+        if (isRadioBusyTx()) {
+            sendPresetAck(req_msg_id, kExtQuickPresetCommit, kStatusBusy);
+            return;
+        }
+
+        /* Hardening Guard 2: actual region changes (or UNSET -> region) must use stock rebooting AdminMessage */
+        const uint8_t active_region = temp_active_ ? (uint8_t)saved_lora_.region : (uint8_t)config.lora.region;
+        if (active_region == (uint8_t)meshtastic_Config_LoRaConfig_RegionCode_UNSET ||
+            (req_region != 0u && req_region != active_region)) {
+            sendPresetAck(req_msg_id, kExtQuickPresetCommit, kStatusRegionChangeRequiresReboot);
+            return;
+        }
+
+        /* Restore any temporary primary channel & tx_enabled override before persisting permanent config */
+        if (temp_active_) {
+            meshtastic_Channel &primary = channels.getByIndex(saved_primary_ch_index_);
+            primary = saved_primary_ch_;
+            config.lora = saved_lora_;
+            temp_active_ = false;
+            temp_expires_ms_ = 0;
+            scan_probe_window_active_ = false;
+            scan_probe_saw_tx_ = false;
+        }
+
+        const auto target_preset = (meshtastic_Config_LoRaConfig_ModemPreset)raw_preset;
+        if (!isPresetValidForCurrentRegion(target_preset)) {
+            sendPresetAck(req_msg_id, kExtQuickPresetCommit, kStatusRegionBw);
+            return;
+        }
+
+        /* Skip redundant flash writes if target config is already active */
+        const bool same_preset = config.lora.use_preset && (config.lora.modem_preset == target_preset);
+        const bool same_slot = (config.lora.channel_num == req_slot);
+        const bool same_hop = (req_hop == 0u || config.lora.hop_limit == req_hop);
+        if (same_preset && same_slot && same_hop) {
+            sendPresetAck(req_msg_id, kExtQuickPresetCommit, kStatusOk);
+            return;
+        }
+        const uint32_t now_commit_ms = millis();
+        if (last_quick_commit_ms_ != 0u && (uint32_t)(now_commit_ms - last_quick_commit_ms_) < kQuickCommitDebounceMs) {
+            sendPresetAck(req_msg_id, kExtQuickPresetCommit, kStatusBusy);
+            return;
+        }
+
+        config.lora.use_preset = true;
+        config.lora.modem_preset = target_preset;
+        config.lora.channel_num = req_slot; /* 0 = auto default slot for preset */
+        if (req_hop >= 1u && req_hop <= 7u) {
+            config.lora.hop_limit = req_hop;
+        }
+
+        const auto prev_err = error_code;
+        const uint32_t prev_err_addr = error_address;
+        if (service) {
+            /* Applies live via RadioInterface::reconfigure() + saves SEGMENT_CONFIG to flash with zero reboot */
+            service->reloadConfig(SEGMENT_CONFIG);
+        }
+        if (!checkReconfigureHealth(prev_err, prev_err_addr)) {
+            sendPresetAck(req_msg_id, kExtQuickPresetCommit, kStatusRadioError);
+            return;
+        }
+        last_quick_commit_ms_ = now_commit_ms ? now_commit_ms : 1u;
+
+        LOG_INFO("PictoMesh: quick-committed region=%u preset=%u hop=%u slot=%u", (unsigned)config.lora.region,
+                 (unsigned)config.lora.modem_preset, (unsigned)config.lora.hop_limit,
+                 (unsigned)computeCurrentSlot1Based());
+        sendPresetAck(req_msg_id, kExtQuickPresetCommit, kStatusOk);
+        return;
+    }
+
+    if (sub == kExtBasemapBegin) {
+        if (!basemap_fs_checked_ && !bm_rx_active_) {
+            loadBasemapFromFs();
+        }
+        if (body_len < 8u) {
+            sendBasemapAck(req_msg_id, kStatusInvalidPreset, basemap_valid_ ? kBasemapStateLoaded : kBasemapStateEmpty, basemap_len_);
+            return;
+        }
+        const uint16_t total_len = (uint16_t)(((uint16_t)body[1] << 8) | body[2]);
+        const uint32_t crc32 = ((uint32_t)body[3] << 24) | ((uint32_t)body[4] << 16) |
+                               ((uint32_t)body[5] << 8) | (uint32_t)body[6];
+        const uint8_t mode = body[7];
+
+        if (mode == kBasemapModeQuery) {
+            sendBasemapAck(req_msg_id, kStatusOk, basemap_valid_ ? kBasemapStateLoaded : kBasemapStateEmpty, basemap_len_);
+            return;
+        }
+        if (mode == kBasemapModeClear) {
+            clearBasemap(true);
+            LOG_INFO("PictoMesh: cleared vector basemap");
+#ifdef MESHTASTIC_INCLUDE_INKHUD
+            if (auto *hud = NicheGraphics::InkHUD::InkHUD::getInstance()) {
+                hud->forceUpdate(NicheGraphics::Drivers::EInk::UpdateTypes::FULL, true, true);
+            }
+#endif
+            sendBasemapAck(req_msg_id, kStatusOk, kBasemapStateEmpty, 0u);
+            return;
+        }
+        if (total_len < PM_BASEMAP_HEADER_BYTES || total_len > PM_BASEMAP_MAX_BYTES) {
+            sendBasemapAck(req_msg_id, kStatusInvalidPreset, basemap_valid_ ? kBasemapStateLoaded : kBasemapStateEmpty, basemap_len_);
+            return;
+        }
+        basemap_valid_ = false;
+        basemap_len_ = 0;
+        bm_rx_active_ = true;
+        bm_rx_expected_len_ = total_len;
+        bm_rx_received_len_ = 0;
+        bm_rx_expected_crc_ = crc32;
+        LOG_INFO("PictoMesh: basemap upload begin (%u B, crc=0x%08lx)", (unsigned)total_len, (unsigned long)crc32);
+        sendBasemapAck(req_msg_id, kStatusOk, kBasemapStateReceiving, 0u);
+        return;
+    }
+
+    if (sub == kExtBasemapChunk) {
+        if (!bm_rx_active_ || body_len < 4u) {
+            sendBasemapAck(req_msg_id, kStatusInvalidPreset, kBasemapStateEmpty, 0u);
+            return;
+        }
+        const uint16_t offset = (uint16_t)(((uint16_t)body[1] << 8) | body[2]);
+        const uint16_t chunk_len = (uint16_t)(body_len - 3u);
+        if (offset != bm_rx_received_len_ || (uint32_t)offset + (uint32_t)chunk_len > (uint32_t)bm_rx_expected_len_) {
+            sendBasemapAck(req_msg_id, kStatusInvalidPreset, kBasemapStateReceiving, bm_rx_received_len_);
+            return;
+        }
+        memcpy(basemap_buf_ + offset, body + 3u, chunk_len);
+        bm_rx_received_len_ = (uint16_t)(offset + chunk_len);
+
+        if (bm_rx_received_len_ < bm_rx_expected_len_) {
+            sendBasemapAck(req_msg_id, kStatusOk, kBasemapStateReceiving, bm_rx_received_len_);
+            return;
+        }
+
+        /* Final chunk arrived: verify CRC-32 and strict PMBM structural bounds */
+        bm_rx_active_ = false;
+        const uint32_t actual_crc = pm_basemap_crc32(basemap_buf_, bm_rx_expected_len_);
+        pm_basemap_header_t hdr = {};
+        if (actual_crc != bm_rx_expected_crc_ || !pm_basemap_validate(basemap_buf_, bm_rx_expected_len_, &hdr)) {
+            LOG_ERROR("PictoMesh: basemap commit failed (crc=0x%08lx exp=0x%08lx)",
+                      (unsigned long)actual_crc, (unsigned long)bm_rx_expected_crc_);
+            basemap_valid_ = false;
+            basemap_len_ = 0;
+            loadBasemapFromFs(); /* Restore prior valid basemap if present */
+            sendBasemapAck(req_msg_id, kStatusRadioError, basemap_valid_ ? kBasemapStateLoaded : kBasemapStateEmpty, basemap_len_);
+            return;
+        }
+
+        basemap_len_ = bm_rx_expected_len_;
+        basemap_hdr_ = hdr;
+        basemap_valid_ = true;
+        basemap_revision_++;
+        saveBasemapToFs();
+        LOG_INFO("PictoMesh: committed vector basemap (%u B, %u features, r=%um)",
+                 (unsigned)basemap_len_, (unsigned)hdr.feature_count, (unsigned)hdr.radius_m);
+#ifdef MESHTASTIC_INCLUDE_INKHUD
+        if (auto *hud = NicheGraphics::InkHUD::InkHUD::getInstance()) {
+            hud->forceUpdate(NicheGraphics::Drivers::EInk::UpdateTypes::FULL, true, true);
+        }
+#endif
+        sendBasemapAck(req_msg_id, kStatusOk, kBasemapStateCommitted, basemap_len_);
+        return;
+    }
+}
+
 ProcessMessage PictoMeshModule::handleReceived(const meshtastic_MeshPacket &mp)
 {
     if (mp.which_payload_variant != meshtastic_MeshPacket_decoded_tag) {
@@ -47,6 +1048,37 @@ ProcessMessage PictoMeshModule::handleReceived(const meshtastic_MeshPacket &mp)
 
     /* Fast-path ignore for non-PictoMesh PRIVATE_APP traffic */
     if (!pm_is_picto_packet(bytes, len)) {
+        return ProcessMessage::CONTINUE;
+    }
+
+    /* Check for local phone -> own-radio EXT_CONTROL RPC (pktType == 6) */
+    const uint8_t ver = (bytes[2] >> 6) & 0x03u;
+    const uint8_t pkt_type = (bytes[2] >> 3) & 0x07u;
+    if (ver == 1u && pkt_type == kExtPktType) {
+        const NodeNum myNum = nodeDB ? nodeDB->getNodeNum() : 0u;
+        /* M8: Require genuine local Phone-API origin (zero RF RSSI/SNR, not via MQTT, zero hops)
+         * so a remote RF or MQTT sender spoofing from == myNum && to == myNum cannot invoke
+         * privileged radio-reconfiguration or basemap-overwrite RPCs. */
+        const bool is_local_origin = !mp.via_mqtt &&
+                                     mp.rx_rssi == 0 &&
+                                     mp.rx_snr == 0.0f &&
+                                     mp.hop_limit == 0u &&
+                                     mp.hop_start == 0u;
+        const bool is_local_self = is_local_origin &&
+                                   (myNum != 0u) &&
+                                   (mp.to == myNum) &&
+                                   (mp.from == 0u || mp.from == myNum);
+        if (is_local_self && len >= 8u) {
+            const uint16_t req_msg_id = (uint16_t)(((uint16_t)bytes[3] << 8) | bytes[4]);
+            handleLocalExtControl(req_msg_id, bytes + 7u, len - 7u);
+            /* Consume local RPC so it never transmits over RF or echoes back as normal traffic */
+            return ProcessMessage::STOP;
+        }
+        return ProcessMessage::CONTINUE;
+    }
+
+    /* Because loopbackOk == true, ignore our own outbound locally-generated packets */
+    if (nodeDB && (mp.from == 0u || mp.from == nodeDB->getNodeNum())) {
         return ProcessMessage::CONTINUE;
     }
 
@@ -64,7 +1096,8 @@ ProcessMessage PictoMeshModule::handleReceived(const meshtastic_MeshPacket &mp)
         now_ms
     );
 
-    if (res.status == PM_OK && res.slot_index >= 0) {
+    /* L4: Ignore duplicate LoRa rebroadcasts so they do not bump revision_ or thrash e-ink. */
+    if (res.status == PM_OK && res.slot_index >= 0 && !res.is_duplicate) {
         revision_++;
         last_update_ms_ = now_ms;
     }
@@ -79,6 +1112,13 @@ bool PictoMeshModule::latestIsCompleteOrCanceled() const
     const pm_reasm_slot_t *slot = pm_reasm_latest(&reasm_);
     if (!slot) return false;
     return slot->is_canceled || pm_reasm_slot_is_complete(slot);
+}
+
+bool PictoMeshModule::latestIsPrivateOrDirect() const
+{
+    const pm_reasm_slot_t *slot = pm_reasm_latest(&reasm_);
+    if (!slot) return false;
+    return slot->is_direct || isPrivateEncryptedChannel(slot->channel);
 }
 
 void PictoMeshModule::resolveSenderLabel(const pm_reasm_slot_t *slot, char *out, size_t out_cap) const

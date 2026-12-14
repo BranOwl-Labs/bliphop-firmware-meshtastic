@@ -46,10 +46,12 @@ int32_t PictoMeshApplet::runOnce()
 
     last_seen_rev_ = rev;
 
-    /* Refresh immediately on completion/cancel or first packet; otherwise debounce 2 s */
-    if (ready_now || first_pkt || debounce_elapsed) {
-        if (!isForeground()) {
-            /* Bring PictoMesh applet to foreground automatically when a new drawing arrives */
+    /* L4: Enforce minimum 2 s e-ink cooldown on repeated refreshes (even on rapid 1-packet
+     * completions) so public-channel bursts cannot thrash or ghost the e-paper panel. */
+    if (first_pkt || debounce_elapsed) {
+        if (!isForeground() && mod->latestIsPrivateOrDirect()) {
+            /* Auto-switch foreground only for private/direct drawings; public ch 0 spam
+             * updates passively when the user opens the PictoMesh applet. */
             requestAutoshow();
         }
         if (ready_now && ++partial_refresh_count_ >= FULL_REFRESH_INTERVAL) {

@@ -213,10 +213,13 @@ static void test_adversarial_and_corner_cases(void) {
     /* Same packet accepted on private encrypted channel */
     CHECK(pm_reasm_ingest(&g_reasm, &g_scratch, relay_pub, sizeof(relay_pub), 0x11111111u, 1, true, 200).status == PM_OK);
 
-    /* 4. C-4 totalPackets mismatch guard */
+    /* 4. C-4 totalPackets mismatch guard + L4 duplicate seq reporting */
     const uint8_t p1[] = { 'P', 'M', 0x40, 0x00, 0x09, 0x00, 0x03, 0x01, 0x02, 0x00, 0x00 };
     const uint8_t p2_bad_total[] = { 'P', 'M', 0x40, 0x00, 0x09, 0x01, 0x04, 0x01, 0x02, 0x00, 0x00 };
-    CHECK(pm_reasm_ingest(&g_reasm, &g_scratch, p1, sizeof(p1), 0x22222222u, 0, false, 300).status == PM_OK);
+    pm_ingest_result_t p1_first = pm_reasm_ingest(&g_reasm, &g_scratch, p1, sizeof(p1), 0x22222222u, 0, false, 300);
+    CHECK(p1_first.status == PM_OK && !p1_first.is_duplicate);
+    pm_ingest_result_t p1_dup = pm_reasm_ingest(&g_reasm, &g_scratch, p1, sizeof(p1), 0x22222222u, 0, false, 300);
+    CHECK(p1_dup.status == PM_OK && p1_dup.is_duplicate);
     CHECK(pm_reasm_ingest(&g_reasm, &g_scratch, p2_bad_total, sizeof(p2_bad_total), 0x22222222u, 0, false, 301).status == PM_ERR_MISMATCH);
 
     /* 5. C-16 CANCEL marks active slot canceled */

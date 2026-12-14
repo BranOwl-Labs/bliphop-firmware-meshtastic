@@ -270,6 +270,7 @@ pm_ingest_result_t pm_reasm_ingest(
         res.slot_index = slot_idx;
         res.is_complete = pm_reasm_slot_is_complete(slot);
         res.is_canceled = slot->is_canceled;
+        res.is_duplicate = true;
         return res;
     }
 
