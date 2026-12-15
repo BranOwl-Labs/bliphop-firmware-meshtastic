@@ -376,9 +376,13 @@ pm_status_t pm_decode_stamp(const uint8_t *data, size_t len, pm_stamp_t *out) {
     bool has_rot = (flags & 0x40u) != 0;
     bool has_scale = (flags & 0x20u) != 0;
     bool is_ext_id = (flags & 0x10u) != 0;
+    bool is_emoji = (flags & 0x08u) != 0;
     size_t pos = 1;
 
-    if (is_ext_id) {
+    if (is_emoji) {
+        /* Emoji stamps carry trailing UTF-8 instead of a numeric sprite ID; render neutral fallback on e-ink. */
+        out->stamp_id = 0xFFFFu;
+    } else if (is_ext_id) {
         if (pos + 2 > len) return PM_ERR_TRUNCATED;
         out->stamp_id = pm_read_be16(data + pos);
         pos += 2;

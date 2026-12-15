@@ -541,7 +541,8 @@ void PictoMeshModule::observeAirspacePacket(const meshtastic_MeshPacket *p, bool
 void PictoMeshModule::recordAirspacePacket(const meshtastic_MeshPacket *p, bool is_duplicate, uint32_t toa_ms)
 {
     if (!p) return;
-    if (nodeDB && p->from == nodeDB->getNodeNum()) return;
+    /* Ignore self-originated & phone->radio local loopback RPCs (from == 0 or myNodeNum) */
+    if (p->from == 0u || (nodeDB && p->from == nodeDB->getNodeNum())) return;
 
     survey_.total_rx_pkts++;
     survey_.total_rx_toa_ms += toa_ms;

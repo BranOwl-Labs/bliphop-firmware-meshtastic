@@ -129,6 +129,9 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
 
 ## 3. Chronological Changelog
 
+### 2026-12-15 — Airspace Survey Self-Loopback Filter Fix
+- **`PictoMeshModule.cpp` (`recordAirspacePacket`):** Added `p->from == 0u` check alongside `p->from == nodeDB->getNodeNum()` so phone→radio local loopback RPCs (`FW_SURVEY_QUERY`, `FW_CAPS_QUERY`, `FW_BASEMAP_*`, local `AdminMessage`) delivered via `Router::sendLocal()` → `fromRadioQueue` are no longer falsely counted as incoming BlipHop LoRa packets.
+
 ### 2026-12-14 — Power, BLE & Stability Hardening + Board-Agnostic `BlipHopWall`
 - **Stock bug fixes (`NRF52Bluetooth.cpp`, `Power.cpp`):**
   - Fixed Android Connected Devices widget showing `0% battery remaining` via boot/connect GATT seeding + rate-limited `blebas.notify()` (max 1 per 5 min, `>= 2%` delta or `>= 1%` below `15%`), hooked into `Power::readPowerStatus()` with zero extra ADC reads.
