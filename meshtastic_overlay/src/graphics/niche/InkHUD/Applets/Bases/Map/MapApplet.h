@@ -23,8 +23,6 @@
 #include "MeshModule.h"
 #include "gps/GeoCoord.h"
 
-#include <vector>
-
 namespace NicheGraphics::InkHUD
 {
 
@@ -71,11 +69,16 @@ class MapApplet : public Applet
     void drawRadarAndChrome(int16_t selfX, int16_t selfY, uint16_t visibleNodes, uint16_t offscreenNodes);
     void drawClusteredMarkers(uint16_t *visibleOut, uint16_t *offscreenOut);
 
+    static constexpr size_t kMaxMapMarkers  = 128u;
+    static constexpr size_t kMaxMapClusters = 64u;
+
     float metersToPx = 0; // Conversion factor for meters to pixels
     float latCenter = 0;  // Map center: latitude
     float lngCenter = 0;  // Map center: longitude
 
-    std::vector<Marker> markers;
+    /* Static scratch storage in .bss: zero heap allocations per map render */
+    static Marker markers_[kMaxMapMarkers];
+    uint16_t markerCount = 0;
     uint32_t widthMeters = 0;  // Map width: meters
     uint32_t heightMeters = 0; // Map height: meters
 };

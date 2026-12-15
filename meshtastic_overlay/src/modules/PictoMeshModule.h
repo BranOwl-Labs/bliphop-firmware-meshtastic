@@ -166,14 +166,14 @@ class PictoMeshModule : public SinglePortModule, private concurrency::OSThread
 
     static PictoMeshModule *singleton_;
 
-    /* Static zero-malloc working state (~26.5 KiB total SRAM) */
-    pm_scratch_t     scratch_;
-    pm_reasm_t       reasm_;
-    pm_canvas_t      canvas_;
-    AirspaceCounters survey_;
+    /* Static zero-malloc working state in .bss (keeps ~25 KiB off the nRF52840 C++ heap!) */
+    static pm_scratch_t scratch_;
+    static pm_reasm_t   reasm_;
+    static pm_canvas_t  canvas_;
+    static uint8_t      basemap_buf_[PM_BASEMAP_MAX_BYTES];
+    AirspaceCounters    survey_;
 
-    /* Compact phone-pushed PMBM v1 vector basemap (max 4 KiB, persisted to /prefs/pm_basemap.bin) */
-    uint8_t             basemap_buf_[PM_BASEMAP_MAX_BYTES];
+    /* Compact phone-pushed PMBM v1 vector basemap metadata (persisted to /prefs/pm_basemap.bin) */
     uint16_t            basemap_len_ = 0;
     bool                basemap_valid_ = false;
     bool                basemap_fs_checked_ = false;

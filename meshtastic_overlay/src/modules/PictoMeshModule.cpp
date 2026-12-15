@@ -19,6 +19,7 @@
 #include "pm_wire.h"
 
 #ifdef MESHTASTIC_INCLUDE_INKHUD
+#include "graphics/niche/InkHUD/Applets/User/PictoMeshApplet.h"
 #include "graphics/niche/InkHUD/InkHUD.h"
 #endif
 
@@ -90,6 +91,10 @@ uint32_t djb2Hash(const char *str)
 } // namespace
 
 PictoMeshModule *PictoMeshModule::singleton_ = nullptr;
+pm_scratch_t     PictoMeshModule::scratch_;
+pm_reasm_t       PictoMeshModule::reasm_;
+pm_canvas_t      PictoMeshModule::canvas_;
+uint8_t          PictoMeshModule::basemap_buf_[PM_BASEMAP_MAX_BYTES];
 
 PictoMeshModule::PictoMeshModule()
     : SinglePortModule("PictoMesh", meshtastic_PortNum_PRIVATE_APP),
@@ -101,8 +106,8 @@ PictoMeshModule::PictoMeshModule()
     memset(&canvas_, 0, sizeof(canvas_));
     resetSurveyCounters();
     singleton_ = this;
-    /* Idle watchdog thread until a temporary preset scan is active */
-    setIntervalFromNow(5000);
+    /* Sleep completely (0 wakeups) until a temporary preset scan activates the watchdog */
+    setIntervalFromNow(INT32_MAX);
 }
 
 PictoMeshModule *PictoMeshModule::instance()
@@ -169,7 +174,7 @@ int32_t PictoMeshModule::runOnce()
     if (!temp_active_) {
         scan_probe_window_active_ = false;
         scan_probe_saw_tx_ = false;
-        return 5000;
+        return INT32_MAX;
     }
     const uint32_t now = millis();
 
@@ -1105,6 +1110,9 @@ ProcessMessage PictoMeshModule::handleReceived(const meshtastic_MeshPacket &mp)
     if (res.status == PM_OK && res.slot_index >= 0 && !res.is_duplicate) {
         revision_++;
         last_update_ms_ = now_ms;
+#ifdef MESHTASTIC_INCLUDE_INKHUD
+        NicheGraphics::InkHUD::PictoMeshApplet::notifyNewPacket();
+#endif
     }
 
     /* CRITICAL: Always return CONTINUE so packets still forward over BLE to Android

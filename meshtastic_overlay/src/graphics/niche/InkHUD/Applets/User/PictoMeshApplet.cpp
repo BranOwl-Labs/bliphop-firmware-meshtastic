@@ -11,11 +11,21 @@
 
 namespace NicheGraphics::InkHUD {
 
+PictoMeshApplet *PictoMeshApplet::singleton_ = nullptr;
+
 PictoMeshApplet::PictoMeshApplet()
     : concurrency::OSThread("PictoMeshUI")
 {
-    /* Poll module revision every 250 ms; zero radio-ISR overhead */
-    setIntervalFromNow(250);
+    singleton_ = this;
+    /* Event-driven: sleep completely until PictoMeshModule::handleReceived wakes us */
+    setIntervalFromNow(INT32_MAX);
+}
+
+void PictoMeshApplet::notifyNewPacket()
+{
+    if (singleton_) {
+        singleton_->setIntervalFromNow(0);
+    }
 }
 
 void PictoMeshApplet::onForeground()
@@ -26,23 +36,24 @@ void PictoMeshApplet::onForeground()
 int32_t PictoMeshApplet::runOnce()
 {
     if (!isActive()) {
-        return 500;
+        return INT32_MAX;
     }
 
     PictoMeshModule *mod = PictoMeshModule::instance();
     if (!mod) {
-        return 1000;
+        return INT32_MAX;
     }
 
     const uint32_t rev = mod->revision();
     if (rev == last_drawn_rev_) {
-        return 250;
+        return INT32_MAX;
     }
 
     const uint32_t now = millis();
     const bool ready_now = mod->latestIsCompleteOrCanceled();
     const bool first_pkt = (last_seen_rev_ != rev && last_drawn_rev_ == 0);
-    const bool debounce_elapsed = (now - last_draw_ms_) >= MIDSTREAM_DEBOUNCE_MS;
+    const uint32_t elapsed = now - last_draw_ms_;
+    const bool debounce_elapsed = elapsed >= MIDSTREAM_DEBOUNCE_MS;
 
     last_seen_rev_ = rev;
 
@@ -62,9 +73,11 @@ int32_t PictoMeshApplet::runOnce()
         }
         last_drawn_rev_ = rev;
         last_draw_ms_ = now;
+        return INT32_MAX;
     }
 
-    return 250;
+    /* Sleep exactly until the 2 s e-ink debounce window elapses */
+    return (int32_t)(MIDSTREAM_DEBOUNCE_MS - elapsed);
 }
 
 void PictoMeshApplet::onRender(bool /*full*/)

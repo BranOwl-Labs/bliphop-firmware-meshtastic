@@ -27,6 +27,9 @@ class PictoMeshApplet : public Applet, private concurrency::OSThread
   public:
     PictoMeshApplet();
 
+    /** Event-driven wake called by PictoMeshModule when a new packet arrives (0 idle polling). */
+    static void notifyNewPacket();
+
     void onRender(bool full) override;
     void onForeground() override;
 
@@ -34,6 +37,7 @@ class PictoMeshApplet : public Applet, private concurrency::OSThread
     int32_t runOnce() override;
 
   private:
+    static PictoMeshApplet *singleton_;
     static constexpr uint32_t MIDSTREAM_DEBOUNCE_MS = 2000u;
     static constexpr uint8_t  FULL_REFRESH_INTERVAL = 8u;
 

@@ -66,9 +66,10 @@ class DoodleWallModule : public SinglePortModule, private concurrency::OSThread
     static bool        fsSegClear(void *ctx, uint8_t seg_id);
 
     static DoodleWallModule *singleton_;
+    static pm_wall_t         wall_;
+    static pm_wall_entry_t   tx_entry_;
 
     bool     fs_initialized_ = false;
-    pm_wall_t wall_;
 
     /* Paced replay TX queue (zero malloc) */
     bool            tx_active_ = false;
@@ -80,7 +81,6 @@ class DoodleWallModule : public SinglePortModule, private concurrency::OSThread
     uint8_t         tx_pkt_cursor_ = 0u;
     uint32_t        tx_started_ms_ = 0u;
     uint32_t        tx_next_ms_ = 0u;
-    pm_wall_entry_t tx_entry_;
 };
 
 #endif

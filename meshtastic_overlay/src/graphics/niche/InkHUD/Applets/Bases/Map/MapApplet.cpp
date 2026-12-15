@@ -13,6 +13,10 @@
 
 using namespace NicheGraphics;
 
+namespace NicheGraphics::InkHUD {
+MapApplet::Marker MapApplet::markers_[MapApplet::kMaxMapMarkers];
+}
+
 namespace {
 
 constexpr float kMinMapWidthMeters  = 1600.0f;
@@ -302,23 +306,23 @@ void InkHUD::MapApplet::drawClusteredMarkers(uint16_t *visibleOut, uint16_t *off
     const int16_t cx = X(0.5);
     const int16_t cy = Y(0.5);
 
-    /* Sort markers so Favorites and lowest-hop direct nodes win cluster priority */
-    std::vector<Marker> sorted = markers;
-    std::sort(sorted.begin(), sorted.end(), [](const Marker &a, const Marker &b) {
+    /* Sort markers in-place (zero heap allocs) so Favorites and lowest-hop direct nodes win cluster priority */
+    std::sort(markers_, markers_ + markerCount, [](const Marker &a, const Marker &b) {
         if (a.isFavorite != b.isFavorite) return a.isFavorite > b.isFavorite;
         uint8_t ha = a.hasHopsAway ? a.hopsAway : 254u;
         uint8_t hb = b.hasHopsAway ? b.hopsAway : 254u;
         return ha < hb;
     });
 
-    std::vector<Cluster> clusters;
-    clusters.reserve(std::min<size_t>(sorted.size(), 48u));
+    static Cluster clusters[kMaxMapClusters];
+    size_t clusterCount = 0;
 
     uint16_t vis = 0;
     uint16_t off = 0;
     const int32_t clusterDistSq = (int32_t)kClusterRadiusPx * (int32_t)kClusterRadiusPx;
 
-    for (const Marker &m : sorted) {
+    for (uint16_t mi = 0; mi < markerCount; mi++) {
+        const Marker &m = markers_[mi];
         float fx = (float)cx + (m.eastMeters * metersToPx);
         float fy = (float)cy - (m.northMeters * metersToPx);
 
@@ -341,7 +345,8 @@ void InkHUD::MapApplet::drawClusteredMarkers(uint16_t *visibleOut, uint16_t *off
         int16_t my = (int16_t)lroundf(fy);
 
         bool merged = false;
-        for (Cluster &cl : clusters) {
+        for (size_t ci = 0; ci < clusterCount; ci++) {
+            Cluster &cl = clusters[ci];
             int32_t dx = (int32_t)mx - (int32_t)cl.x;
             int32_t dy = (int32_t)my - (int32_t)cl.y;
             if (dx * dx + dy * dy <= clusterDistSq) {
@@ -355,22 +360,22 @@ void InkHUD::MapApplet::drawClusteredMarkers(uint16_t *visibleOut, uint16_t *off
                 break;
             }
         }
-        if (!merged) {
-            Cluster cl;
+        if (!merged && clusterCount < kMaxMapClusters) {
+            Cluster &cl = clusters[clusterCount++];
             cl.x = mx;
             cl.y = my;
             cl.count = 1;
             cl.hasFavorite = m.isFavorite;
             cl.hasHopsAway = m.hasHopsAway;
             cl.minHops = m.hasHopsAway ? m.hopsAway : 255u;
-            clusters.push_back(cl);
         }
     }
 
     /* Draw back-to-front: 2+ hop dots first, then 1-hop squares, then 0-hop/Favorites/clusters on top */
     setFont(fontSmall);
     for (int pass = 0; pass < 3; pass++) {
-        for (const Cluster &cl : clusters) {
+        for (size_t ci = 0; ci < clusterCount; ci++) {
+            const Cluster &cl = clusters[ci];
             const bool isCluster = (cl.count >= 2u);
             const bool isHigh = cl.hasFavorite || (cl.hasHopsAway && cl.minHops == 0u);
             const bool isMid = (!isHigh && cl.hasHopsAway && cl.minHops == 1u);
@@ -520,31 +525,36 @@ void InkHUD::MapApplet::getMapCenter(float *lat, float *lng)
         anchorLat = ourNode->position.latitude_i * 1e-7f;
         anchorLng = ourNode->position.longitude_i * 1e-7f;
     } else {
-        std::vector<float> lats, lngs;
-        for (uint32_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
+        static float lats[kMaxMapMarkers];
+        static float lngs[kMaxMapMarkers];
+        size_t coordCount = 0;
+        for (uint32_t i = 0; i < nodeDB->getNumMeshNodes() && coordCount < kMaxMapMarkers; i++) {
             meshtastic_NodeInfoLite *node = nodeDB->getMeshNodeByIndex(i);
             if (!nodeDB->hasValidPosition(node) || !shouldDrawNode(node)) continue;
-            lats.push_back(node->position.latitude_i * 1e-7f);
-            lngs.push_back(node->position.longitude_i * 1e-7f);
+            lats[coordCount] = node->position.latitude_i * 1e-7f;
+            lngs[coordCount] = node->position.longitude_i * 1e-7f;
+            coordCount++;
         }
-        if (!lats.empty()) {
-            std::sort(lats.begin(), lats.end());
-            std::sort(lngs.begin(), lngs.end());
-            anchorLat = lats[lats.size() / 2];
-            anchorLng = lngs[lngs.size() / 2];
+        if (coordCount > 0u) {
+            std::sort(lats, lats + coordCount);
+            std::sort(lngs, lngs + coordCount);
+            anchorLat = lats[coordCount / 2];
+            anchorLng = lngs[coordCount / 2];
         }
     }
 
-    /* Project candidate peers relative to anchor to reject distant multi-hop outliers */
+    /* Project candidate peers relative to anchor to reject distant multi-hop outliers (zero heap allocs) */
     struct PtInfo {
         float em;
         float nm;
         float dist;
         bool isDirect;
     };
-    std::vector<PtInfo> allPts;
-    std::vector<PtInfo> directPts;
-    for (uint32_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
+    static PtInfo pts[kMaxMapMarkers];
+    static float dists[kMaxMapMarkers];
+    size_t ptCount = 0;
+    size_t directCount = 0;
+    for (uint32_t i = 0; i < nodeDB->getNumMeshNodes() && ptCount < kMaxMapMarkers; i++) {
         meshtastic_NodeInfoLite *node = nodeDB->getMeshNodeByIndex(i);
         if (!nodeDB->hasValidPosition(node) || !shouldDrawNode(node)) continue;
         if (node->num == nodeDB->getNodeNum()) continue;
@@ -552,13 +562,12 @@ void InkHUD::MapApplet::getMapCenter(float *lat, float *lng)
         float nLng = node->position.longitude_i * 1e-7f;
         float d = GeoCoord::latLongToMeter(anchorLat, anchorLng, nLat, nLng);
         float b = GeoCoord::bearing(anchorLat, anchorLng, nLat, nLng);
-        PtInfo pi = {sinf(b) * d, cosf(b) * d, d, (node->is_favorite || (node->has_hops_away && node->hops_away <= 1u))};
-        allPts.push_back(pi);
-        if (pi.isDirect) directPts.push_back(pi);
+        bool isDir = (node->is_favorite || (node->has_hops_away && node->hops_away <= 1u));
+        pts[ptCount++] = {sinf(b) * d, cosf(b) * d, d, isDir};
+        if (isDir) directCount++;
     }
 
-    const std::vector<PtInfo> &pool = (directPts.size() >= 2u) ? directPts : allPts;
-    if (pool.empty()) {
+    if (ptCount == 0u) {
         *lat = anchorLat;
         *lng = anchorLng;
         latCenter = *lat;
@@ -566,23 +575,28 @@ void InkHUD::MapApplet::getMapCenter(float *lat, float *lng)
         return;
     }
 
-    std::vector<float> dists;
-    dists.reserve(pool.size());
-    for (const PtInfo &p : pool) dists.push_back(p.dist);
-    std::sort(dists.begin(), dists.end());
-    const float fence = std::max(dists[dists.size() / 2] * 2.5f, 5000.0f);
+    const bool useDirect = (directCount >= 2u);
+    size_t distCount = 0;
+    for (size_t i = 0; i < ptCount; i++) {
+        if (!useDirect || pts[i].isDirect) {
+            dists[distCount++] = pts[i].dist;
+        }
+    }
+    std::sort(dists, dists + distCount);
+    const float fence = std::max(dists[distCount / 2] * 2.5f, 5000.0f);
 
     float minE = hasSelf ? 0.0f : 1e9f;
     float maxE = hasSelf ? 0.0f : -1e9f;
     float minN = hasSelf ? 0.0f : 1e9f;
     float maxN = hasSelf ? 0.0f : -1e9f;
     bool any = hasSelf;
-    for (const PtInfo &p : pool) {
-        if (p.dist <= fence) {
-            minE = std::min(minE, p.em);
-            maxE = std::max(maxE, p.em);
-            minN = std::min(minN, p.nm);
-            maxN = std::max(maxN, p.nm);
+    for (size_t i = 0; i < ptCount; i++) {
+        if (useDirect && !pts[i].isDirect) continue;
+        if (pts[i].dist <= fence) {
+            minE = std::min(minE, pts[i].em);
+            maxE = std::max(maxE, pts[i].em);
+            minN = std::min(minN, pts[i].nm);
+            maxN = std::max(maxN, pts[i].nm);
             any = true;
         }
     }
@@ -609,34 +623,35 @@ void InkHUD::MapApplet::getMapSize(uint32_t *wMeters, uint32_t *hMeters)
 {
     const float aspect = (height() > 0) ? ((float)width() / (float)height()) : 2.0f;
 
-    if (markers.empty()) {
+    if (markerCount == 0u) {
         *wMeters = (uint32_t)kMinMapWidthMeters;
         *hMeters = (uint32_t)kMinMapHeightMeters;
         return;
     }
 
-    /* Fit the exact bounding box of {ourNode} U {local inlier nodes} so West Island + Downtown
-     * always match PictoMeshModule::computeMapViewport() 1:1 (never trapped by an older narrow basemap). */
-    std::vector<float> directDists;
-    std::vector<float> allDists;
-    directDists.reserve(markers.size());
-    allDists.reserve(markers.size());
-    for (const Marker &m : markers) {
-        float d = hypotf(m.eastMeters, m.northMeters);
-        allDists.push_back(d);
-        if (m.isFavorite || (m.hasHopsAway && m.hopsAway <= 1u)) {
-            directDists.push_back(d);
+    /* Fit the exact bounding box of {ourNode} U {local inlier nodes} (zero heap allocs) */
+    static float dists[kMaxMapMarkers];
+    size_t directCount = 0;
+    for (uint16_t i = 0; i < markerCount; i++) {
+        if (markers_[i].isFavorite || (markers_[i].hasHopsAway && markers_[i].hopsAway <= 1u)) {
+            directCount++;
         }
     }
-
-    const bool useDirect = (directDists.size() >= 2u);
-    std::vector<float> &poolD = useDirect ? directDists : allDists;
-    std::sort(poolD.begin(), poolD.end());
-    const float fence = std::max(poolD[poolD.size() / 2] * 2.5f, 5000.0f);
+    const bool useDirect = (directCount >= 2u);
+    size_t distCount = 0;
+    for (uint16_t i = 0; i < markerCount; i++) {
+        const Marker &m = markers_[i];
+        if (!useDirect || m.isFavorite || (m.hasHopsAway && m.hopsAway <= 1u)) {
+            dists[distCount++] = hypotf(m.eastMeters, m.northMeters);
+        }
+    }
+    std::sort(dists, dists + distCount);
+    const float fence = std::max(dists[distCount / 2] * 2.5f, 5000.0f);
 
     float maxAbsE = kMinMapWidthMeters * 0.5f;
     float maxAbsN = kMinMapHeightMeters * 0.5f;
-    for (const Marker &m : markers) {
+    for (uint16_t i = 0; i < markerCount; i++) {
+        const Marker &m = markers_[i];
         if (useDirect && !(m.isFavorite || (m.hasHopsAway && m.hopsAway <= 1u))) continue;
         float d = hypotf(m.eastMeters, m.northMeters);
         if (d <= fence) {
@@ -664,7 +679,10 @@ void InkHUD::MapApplet::getMapSize(uint32_t *wMeters, uint32_t *hMeters)
 
 InkHUD::MapApplet::Marker InkHUD::MapApplet::calculateMarker(float lat, float lng, bool hasHopsAway, uint8_t hopsAway, bool isFavorite)
 {
-    assert(lat != 0 || lng != 0);
+    if (lat == 0.0f && lng == 0.0f) {
+        Marker empty;
+        return empty;
+    }
 
     float distanceFromCenter = GeoCoord::latLongToMeter(latCenter, lngCenter, lat, lng);
     float bearingFromCenter = GeoCoord::bearing(latCenter, lngCenter, lat, lng);
@@ -680,7 +698,7 @@ InkHUD::MapApplet::Marker InkHUD::MapApplet::calculateMarker(float lat, float ln
 
 void InkHUD::MapApplet::drawLabeledMarker(meshtastic_NodeInfoLite *node)
 {
-    assert(nodeDB->hasValidPosition(node));
+    if (!node || !nodeDB->hasValidPosition(node)) return;
     Marker m = calculateMarker(node->position.latitude_i * 1e-7f,
                                node->position.longitude_i * 1e-7f,
                                node->has_hops_away,
@@ -712,6 +730,8 @@ void InkHUD::MapApplet::drawLabeledMarker(meshtastic_NodeInfoLite *node)
         markerSize = getTextWidth("!");
     else if (unknownHops)
         markerSize = markerSizeMin;
+    else if (config.lora.hop_limit == 0u)
+        markerSize = markerSizeMax;
     else
         markerSize = map(node->hops_away, 0, config.lora.hop_limit, markerSizeMax, markerSizeMin);
 
@@ -776,19 +796,19 @@ bool InkHUD::MapApplet::enoughMarkers()
 
 void InkHUD::MapApplet::calculateAllMarkers()
 {
-    markers.clear();
-    for (uint32_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
+    markerCount = 0;
+    for (uint32_t i = 0; i < nodeDB->getNumMeshNodes() && markerCount < kMaxMapMarkers; i++) {
         meshtastic_NodeInfoLite *node = nodeDB->getMeshNodeByIndex(i);
         if (!nodeDB->hasValidPosition(node)) continue;
         if (!shouldDrawNode(node)) continue;
         if (node->num == nodeDB->getNodeNum()) continue;
 
-        markers.push_back(
+        markers_[markerCount++] =
             calculateMarker(node->position.latitude_i * 1e-7f,
                             node->position.longitude_i * 1e-7f,
                             node->has_hops_away,
                             node->hops_away,
-                            node->is_favorite));
+                            node->is_favorite);
     }
 }
 

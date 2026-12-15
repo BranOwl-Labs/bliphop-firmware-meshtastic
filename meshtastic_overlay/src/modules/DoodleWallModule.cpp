@@ -18,6 +18,8 @@
 #include <string.h>
 
 DoodleWallModule *DoodleWallModule::singleton_ = nullptr;
+pm_wall_t         DoodleWallModule::wall_;
+pm_wall_entry_t   DoodleWallModule::tx_entry_;
 
 namespace {
 constexpr uint32_t kInitialReplyDelayMs = 3500u;  /* Let visitor's own LoRa TX/rebroadcast settle */
@@ -253,13 +255,13 @@ ProcessMessage DoodleWallModule::handleReceived(const meshtastic_MeshPacket &mp)
 int32_t DoodleWallModule::runOnce()
 {
     if (!fs_initialized_) {
-        /* Lazy-init once FSCom is mounted */
+        /* Lazy-init once FSCom is mounted, then sleep indefinitely until a wall reply is queued */
         ensureInitialized();
-        return 5000;
+        return tx_active_ ? 500 : INT32_MAX;
     }
 
     if (!tx_active_) {
-        return 5000;
+        return INT32_MAX;
     }
 
     const uint32_t now_ms = millis();
@@ -267,7 +269,7 @@ int32_t DoodleWallModule::runOnce()
         LOG_INFO("BlipHopWall: ending replay burst (tx_enabled=%d)", (int)config.lora.tx_enabled);
         tx_active_ = false;
         tx_entry_loaded_ = false;
-        return 5000;
+        return INT32_MAX;
     }
 
     if ((int32_t)(now_ms - tx_next_ms_) < 0) {
@@ -295,7 +297,7 @@ int32_t DoodleWallModule::runOnce()
         }
         if (!tx_entry_loaded_) {
             tx_active_ = false;
-            return 5000;
+            return INT32_MAX;
         }
     }
 
@@ -339,7 +341,7 @@ int32_t DoodleWallModule::runOnce()
         delay_ms += kInterDoodleGapMs;
         if (tx_slot_cursor_ >= tx_slot_count_) {
             tx_active_ = false;
-            return 5000;
+            return INT32_MAX;
         }
     }
 
