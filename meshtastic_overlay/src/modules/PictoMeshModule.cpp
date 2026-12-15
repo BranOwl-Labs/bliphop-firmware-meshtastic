@@ -52,6 +52,7 @@ constexpr uint8_t kCapTempPresetScan    = 0x02u;
 constexpr uint8_t kCapScanProbe         = 0x04u;
 constexpr uint8_t kCapAirspaceSurvey    = 0x08u;
 constexpr uint8_t kCapVectorBasemap     = 0x10u;
+constexpr uint8_t kCapDoodleWall        = 0x20u;
 
 constexpr uint8_t kBasemapStateEmpty     = 0x00u;
 constexpr uint8_t kBasemapStateReceiving = 0x01u;
@@ -240,7 +241,11 @@ void PictoMeshModule::sendCapsReply(uint16_t req_msg_id)
     uint8_t resp[10];
     resp[0] = kExtCapsResp;
     resp[1] = 1u; /* protoVersion */
-    resp[2] = (uint8_t)(kCapQuickPresetSwitch | kCapTempPresetScan | kCapScanProbe | kCapAirspaceSurvey | kCapVectorBasemap);
+    uint8_t caps = (uint8_t)(kCapQuickPresetSwitch | kCapTempPresetScan | kCapScanProbe | kCapAirspaceSurvey | kCapVectorBasemap);
+#if !defined(MESHTASTIC_EXCLUDE_BLIPHOP_WALL)
+    caps |= kCapDoodleWall;
+#endif
+    resp[2] = caps;
     resp[3] = (uint8_t)config.lora.region;
     resp[4] = (uint8_t)config.lora.modem_preset;
     resp[5] = home_preset;

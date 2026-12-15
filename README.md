@@ -1,6 +1,6 @@
-# PictoMesh v1 Firmware Support for Heltec MeshPocket (Gen 1, InkHUD)
+# BlipHop v1 Firmware Support for Heltec MeshPocket (Gen 1, InkHUD)
 
-Static receive-and-render **PictoMesh v1** support for the **Heltec MeshPocket Gen 1** (`nRF52840` + `SX1262` + `2.13"` `250 × 122` 1-bit E-Ink running Meshtastic **InkHUD**).
+Static receive-and-render **BlipHop v1** support for the **Heltec MeshPocket Gen 1** (`nRF52840` + `SX1262` + `2.13"` `250 × 122` 1-bit E-Ink running Meshtastic **InkHUD**).
 
 ## What Is Supported (v1 Static Display)
 
@@ -9,7 +9,7 @@ Static receive-and-render **PictoMesh v1** support for the **Heltec MeshPocket G
 * **Stamps (`0x05 STAMP`):** All 24 built-in v1 stamps (`0..23` matching `StampCatalog.kt`) + unknown fallback pre-baked as `24 × 24` 1-bit sprites in Flash (`1,800 B` `.rodata`, `0 B` RAM) with fixed-point inverse-affine scaling and rotation.
 * **Mini-JBIG Images (`0x06 RASTER_START`, `0x07 RASTER_CHUNK`, `0x09 RASTER_REF`, `codec = 2`):** Bit-exact 1/2/3-bit spatial Mini-JBIG decoder (`128×128` 1/2/3-bit & `256×256` 1-bit Thermal, plus Gray-code Plane-0 MSB fallback for oversized multi-bit images), 2×2 Bayer dithering onto 1-bit E-Ink, and full 2D transform blitting.
 * **Unsupported Media (`codec = 0/1`, `0x20/0x21`):** Clean `[PHOTO / ON PHONE]` placeholder and `[Voice Xs]` + transcript caption.
-* **BLE Coexistence:** `PictoMeshModule` listens passively on `PortNum::PRIVATE_APP (256)` and **always returns `ProcessMessage::CONTINUE`** so packets still forward over BLE to the Android PictoMesh app.
+* **BLE Coexistence:** `PictoMeshModule` listens passively on `PortNum::PRIVATE_APP (256)` and **always returns `ProcessMessage::CONTINUE`** so packets still forward over BLE to the Android BlipHop app.
 * **Upgraded InkHUD Map & Phone-Pushed Vector Basemap:** Replaces upstream `MapApplet` with self-centered 80th-percentile outlier-proof zoom, dotted radar range rings, proximity marker clustering + hop-based dot hierarchy, and a `<= 4 KB` `PMBM` v1 vector basemap layer (coastlines/rivers, major highways, borders) pushed from Android Radio Settings via local BLE `EXT_CONTROL` (`0x8A..0x8C`) and persisted in `/prefs/pm_basemap.bin`.
 * **Future NACK Readiness:** `pm_reasm` tracks exact received `seq` bitmasks (`0..254`) and exposes `pm_reasm_missing_seqs()` for future standalone NACK TX without changing core structs.
 
@@ -34,7 +34,7 @@ Static receive-and-render **PictoMesh v1** support for the **Heltec MeshPocket G
 
 1. Regenerate golden wire fixtures from Kotlin (optional, already checked in under `test/fixtures/`):
    ```powershell
-   gradle :app:testDebugUnitTest --tests "com.pictomesh.app.protocol.FirmwareGoldenFixtureExportTest"
+   gradle :app:testDebugUnitTest --tests "app.bliphop.protocol.FirmwareGoldenFixtureExportTest"
    ```
 2. Compile and run `test_pictomesh_core.c` (with `gcc`, `clang`, or `python -m ziglang cc`):
    ```powershell
@@ -54,22 +54,22 @@ Static receive-and-render **PictoMesh v1** support for the **Heltec MeshPocket G
    cd ..\meshtastic-firmware
    git submodule update --init
    ```
-2. Copy PictoMesh core & overlay into the clone:
+2. Copy BlipHop core & overlay into the clone:
    ```powershell
-   ..\pictomesh\firmware\meshpocket\tools\install_into_meshtastic.ps1 -MeshtasticDir .
+   ..\bliphop\firmware\meshpocket\tools\install_into_meshtastic.ps1 -MeshtasticDir .
    ```
 3. Add the **3 small wiring hooks** in `meshtastic-firmware`:
-   * **`variants/nrf52840/heltec_mesh_pocket/platformio.ini`** — under `[env:heltec-mesh-pocket-5000-inkhud]` and `[env:heltec-mesh-pocket-10000-inkhud]`, add `-D USE_PICTOMESH` to `build_flags`.
+   * **`variants/nrf52840/heltec_mesh_pocket/platformio.ini`** — under `[env:heltec-mesh-pocket-5000-inkhud]` and `[env:heltec-mesh-pocket-10000-inkhud]`, add `-D USE_BLIPHOP` to `build_flags`.
    * **`src/modules/Modules.cpp`** — `#include "modules/PictoMeshModule.h"` and inside `setupModules()`:
      ```cpp
-     #ifdef USE_PICTOMESH
+     #ifdef USE_BLIPHOP
      new PictoMeshModule();
      #endif
      ```
    * **`variants/nrf52840/heltec_mesh_pocket/nicheGraphics.h`** — `#include "graphics/niche/InkHUD/Applets/User/PictoMeshApplet.h"` and register alongside the existing user applets:
      ```cpp
-     #ifdef USE_PICTOMESH
-     inkhud->addApplet("PictoMesh", new InkHUD::PictoMeshApplet, true, true);
+     #ifdef USE_BLIPHOP
+     inkhud->addApplet("BlipHop", new InkHUD::PictoMeshApplet, true, true);
      #endif
      ```
 4. Build and flash UF2 (double-click MeshPocket RST button to mount the UF2 drive):
