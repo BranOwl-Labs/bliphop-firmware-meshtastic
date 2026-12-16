@@ -246,7 +246,10 @@ void PictoMeshModule::sendCapsReply(uint16_t req_msg_id)
     uint8_t resp[10];
     resp[0] = kExtCapsResp;
     resp[1] = 1u; /* protoVersion */
-    uint8_t caps = (uint8_t)(kCapQuickPresetSwitch | kCapTempPresetScan | kCapScanProbe | kCapAirspaceSurvey | kCapVectorBasemap);
+    uint8_t caps = (uint8_t)(kCapQuickPresetSwitch | kCapTempPresetScan | kCapScanProbe | kCapAirspaceSurvey);
+#ifdef MESHTASTIC_INCLUDE_INKHUD
+    caps |= kCapVectorBasemap;
+#endif
 #if !defined(MESHTASTIC_EXCLUDE_BLIPHOP_WALL)
     caps |= kCapDoodleWall;
 #endif
