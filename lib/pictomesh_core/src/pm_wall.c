@@ -120,9 +120,10 @@ static void scan_segment(pm_wall_t *w, uint8_t seg_id, uint32_t *max_seq_out)
         if (w->io.seg_read(w->io.ctx, seg_id, off, hdr, sizeof(hdr)) != sizeof(hdr)) break;
         if (hdr[0] != PM_WALL_RECORD_MAGIC_0 || hdr[1] != PM_WALL_RECORD_MAGIC_1) break;
 
-        uint32_t wall_seq    = rd_be32(hdr + 2);
-        uint32_t orig_sender = rd_be32(hdr + 6);
-        uint8_t  pkt_count   = hdr[16];
+        uint32_t wall_seq     = rd_be32(hdr + 2);
+        uint32_t orig_sender  = rd_be32(hdr + 6);
+        uint32_t rx_epoch_sec = rd_be32(hdr + 10);
+        uint8_t  pkt_count    = hdr[16];
         uint16_t expected_crc = rd_be16(hdr + 18);
 
         if (wall_seq == 0u || pkt_count == 0u || pkt_count > PM_WALL_MAX_PKTS_PER_ENTRY) break;
@@ -161,6 +162,7 @@ static void scan_segment(pm_wall_t *w, uint8_t seg_id, uint32_t *max_seq_out)
         pm_wall_index_entry_t ie;
         ie.wall_seq     = wall_seq;
         ie.orig_sender  = orig_sender;
+        ie.rx_epoch_sec = rx_epoch_sec;
         ie.offset       = off;
         ie.record_bytes = (uint16_t)(cur - off);
         ie.seg_id       = seg_id;
@@ -169,6 +171,15 @@ static void scan_segment(pm_wall_t *w, uint8_t seg_id, uint32_t *max_seq_out)
 
         if (max_seq_out && wall_seq > *max_seq_out) *max_seq_out = wall_seq;
         off = cur;
+    }
+    /* F7: If scanning stopped early due to a half-written/corrupt tail record, force rotation on
+     * next append (or clear if the segment had 0 valid records) so future writes are never hidden! */
+    if (off < sz) {
+        if (off == 0u && w->io.seg_clear) {
+            w->io.seg_clear(w->io.ctx, seg_id);
+        } else if (seg_id == w->active_seg) {
+            w->active_size = w->seg_max_bytes;
+        }
     }
 }
 
@@ -320,12 +331,22 @@ static bool has_disallowed_uncompressed_media(const uint8_t *body, size_t len)
     return false;
 }
 
-static bool author_in_recent_slots(const pm_wall_t *w, uint32_t sender)
+/* F6: Time-limit the repeat-author rule (120 s) so a wall used by <= 4 people never stalls! */
+#define PM_WALL_REPEAT_AUTHOR_WINDOW_SEC 120u
+
+static bool author_in_recent_slots(const pm_wall_t *w, uint32_t sender, uint32_t rx_epoch_sec)
 {
     uint16_t check = w->index_count < PM_WALL_MAX_SAME_AUTHOR_RECENT
                    ? w->index_count : (uint16_t)PM_WALL_MAX_SAME_AUTHOR_RECENT;
     for (uint16_t i = 0; i < check; i++) {
-        if (w->index[w->index_count - 1u - i].orig_sender == sender) return true;
+        const pm_wall_index_entry_t *e = &w->index[w->index_count - 1u - i];
+        if (e->orig_sender == sender) {
+            if (rx_epoch_sec == 0u || e->rx_epoch_sec == 0u ||
+                rx_epoch_sec < e->rx_epoch_sec ||
+                (rx_epoch_sec - e->rx_epoch_sec) < PM_WALL_REPEAT_AUTHOR_WINDOW_SEC) {
+                return true;
+            }
+        }
     }
     return false;
 }
@@ -368,12 +389,22 @@ static bool persist_staged_entry(pm_wall_t *w, const pm_wall_stage_slot_t *slot,
     }
 
     uint32_t write_off = w->active_size;
-    if (!w->io.seg_append(w->io.ctx, w->active_seg, rec, body_pos)) return false;
+    if (!w->io.seg_append(w->io.ctx, w->active_seg, rec, body_pos)) {
+        /* F1: If flash append failed (e.g., filesystem nearly full), rotate & clear the other segment and retry once! */
+        uint8_t next_seg = (uint8_t)(w->active_seg ^ 1u);
+        if (!w->io.seg_clear(w->io.ctx, next_seg)) return false;
+        index_drop_segment(w, next_seg);
+        w->active_seg = next_seg;
+        w->active_size = 0u;
+        write_off = 0u;
+        if (!w->io.seg_append(w->io.ctx, w->active_seg, rec, body_pos)) return false;
+    }
     w->active_size += (uint32_t)body_pos;
 
     pm_wall_index_entry_t ie;
     ie.wall_seq     = seq;
     ie.orig_sender  = slot->sender;
+    ie.rx_epoch_sec = rx_epoch_sec;
     ie.offset       = write_off;
     ie.record_bytes = (uint16_t)body_pos;
     ie.seg_id       = w->active_seg;
@@ -470,9 +501,9 @@ pm_wall_ingest_status_t pm_wall_ingest_packet(
     /* Complete 1..4 packet doodle assembled! Record dedup & check rate limit. */
     dedup_record(w, sender_node_num, msg_id);
 
-    /* Anti-spam: if this author is already in the newest 4 entries, skip storing a duplicate spam post,
+    /* Anti-spam: if this author posted in the newest 4 entries within 120 s, skip storing a duplicate spam post,
      * though still allow a reply if they are off cooldown and wall has entries. */
-    if (author_in_recent_slots(w, sender_node_num)) {
+    if (author_in_recent_slots(w, sender_node_num, rx_epoch_sec)) {
         slot->in_use = false;
         if (should_reply_out && !sender_on_cooldown(w, sender_node_num, now_ms)) {
             *should_reply_out = true;

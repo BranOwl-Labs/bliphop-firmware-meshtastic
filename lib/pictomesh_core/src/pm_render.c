@@ -111,6 +111,8 @@ static void draw_disc(
     bool is_eraser,
     uint8_t brush_style
 ) {
+    /* F4: Cap brush disc radius so hostile packets cannot burn watchdog time */
+    if (radius > 10) radius = 10;
     if (radius <= 0) {
         draw_pixel_or_erase(c, meta, cx, cy, ink, is_eraser, brush_style);
         return;
@@ -135,13 +137,20 @@ static void draw_thick_line(
     bool is_eraser,
     uint8_t brush_style
 ) {
+    /* F4: Clamp endpoints to canvas bounds and cap iterations to prevent watchdog stalls */
+    if (x0 < 0) x0 = 0; else if (x0 >= (int)PM_CANVAS_W) x0 = (int)PM_CANVAS_W - 1;
+    if (y0 < 0) y0 = 0; else if (y0 >= (int)PM_CANVAS_H) y0 = (int)PM_CANVAS_H - 1;
+    if (x1 < 0) x1 = 0; else if (x1 >= (int)PM_CANVAS_W) x1 = (int)PM_CANVAS_W - 1;
+    if (y1 < 0) y1 = 0; else if (y1 >= (int)PM_CANVAS_H) y1 = (int)PM_CANVAS_H - 1;
+    if (radius > 10) radius = 10;
+
     int dx = (x1 > x0) ? (x1 - x0) : (x0 - x1);
     int dy = (y1 > y0) ? (y1 - y0) : (y0 - y1);
     int sx = (x0 < x1) ? 1 : -1;
     int sy = (y0 < y1) ? 1 : -1;
     int err = dx - dy;
 
-    for (;;) {
+    for (int steps = 0; steps < 512; steps++) {
         draw_disc(c, meta, x0, y0, radius, ink, is_eraser, brush_style);
         if (x0 == x1 && y0 == y1) break;
         int e2 = err * 2;
@@ -558,6 +567,311 @@ static void blit_jbig_raster(
     }
 }
 
+/* --- F2: Zero-malloc OP_STROKE_PACK (0x0B) range decoder & OP_FILL (0x0C) flood fill --- */
+typedef struct {
+    const uint8_t *data;
+    size_t pos;
+    size_t end;
+    uint8_t cur_byte;
+    uint8_t bits_left;
+    uint64_t low;
+    uint64_t high;
+    uint64_t code;
+} pm_sp_dec_t;
+
+static uint32_t pm_sp_read_bit(pm_sp_dec_t *d) {
+    if (d->bits_left == 0u) {
+        d->cur_byte = (d->pos < d->end) ? d->data[d->pos++] : 0u;
+        d->bits_left = 8u;
+    }
+    d->bits_left--;
+    return (uint32_t)((d->cur_byte >> d->bits_left) & 1u);
+}
+
+static void pm_sp_init(pm_sp_dec_t *d, const uint8_t *data, size_t offset, size_t len) {
+    d->data = data;
+    d->pos = offset;
+    d->end = offset + len;
+    d->cur_byte = 0u;
+    d->bits_left = 0u;
+    d->low = 0ull;
+    d->high = 0xFFFFFFFFull;
+    d->code = 0ull;
+    for (int i = 0; i < 32; i++) {
+        d->code = ((d->code << 1) | pm_sp_read_bit(d)) & 0xFFFFFFFFull;
+    }
+}
+
+static int pm_sp_decode_sym(pm_sp_dec_t *d, const int *freqs, int count) {
+    uint64_t total = 0ull;
+    for (int i = 0; i < count; i++) total += (uint64_t)freqs[i];
+    if (total == 0ull) return 0;
+    uint64_t range = d->high - d->low + 1ull;
+    uint64_t scaled = ((d->code - d->low + 1ull) * total - 1ull) / range;
+    uint64_t cum = 0ull;
+    int sym = count - 1;
+    for (int i = 0; i < count; i++) {
+        uint64_t next = cum + (uint64_t)freqs[i];
+        if (scaled < next) { sym = i; break; }
+        cum = next;
+    }
+    uint64_t cum_hi = cum + (uint64_t)freqs[sym];
+    d->high = d->low + (range * cum_hi) / total - 1ull;
+    d->low += (range * cum) / total;
+    for (;;) {
+        if (d->high < 0x80000000ull) {
+            /* shift */
+        } else if (d->low >= 0x80000000ull) {
+            d->low  -= 0x80000000ull;
+            d->high -= 0x80000000ull;
+            d->code -= 0x80000000ull;
+        } else if (d->low >= 0x40000000ull && d->high < 0xC0000000ull) {
+            d->low  -= 0x40000000ull;
+            d->high -= 0x40000000ull;
+            d->code -= 0x40000000ull;
+        } else {
+            break;
+        }
+        d->low  = (d->low << 1) & 0xFFFFFFFFull;
+        d->high = ((d->high << 1) | 1ull) & 0xFFFFFFFFull;
+        d->code = ((d->code << 1) | pm_sp_read_bit(d)) & 0xFFFFFFFFull;
+    }
+    return sym;
+}
+
+static void pm_sp_bump_bucket(int *model, int bucket) {
+    model[bucket] += 4;
+    int sum = 0;
+    for (int i = 0; i < 10; i++) sum += model[i];
+    if (sum > 4096) {
+        for (int i = 0; i < 10; i++) {
+            model[i] = (model[i] >> 1);
+            if (model[i] < 1) model[i] = 1;
+        }
+    }
+}
+
+static void pm_sp_bump_bin(int *model, int bit) {
+    model[bit] += 1;
+    if (model[0] + model[1] > 4096) {
+        model[0] = model[0] >> 1; if (model[0] < 1) model[0] = 1;
+        model[1] = model[1] >> 1; if (model[1] < 1) model[1] = 1;
+    }
+}
+
+static int pm_sp_decode_eq_bits(pm_sp_dec_t *d, int nbits) {
+    static const int eq[2] = { 1, 1 };
+    int v = 0;
+    for (int i = 0; i < nbits; i++) {
+        v = (v << 1) | pm_sp_decode_sym(d, eq, 2);
+    }
+    return v;
+}
+
+static int pm_sp_decode_unsigned(pm_sp_dec_t *d, int *mag_model) {
+    static const int extra_bits[10] = { 0, 0, 0, 1, 2, 3, 4, 5, 6, 9 };
+    static const int bucket_base[10] = { 0, 1, 2, 3, 5, 9, 17, 33, 65, 129 };
+    int b = pm_sp_decode_sym(d, mag_model, 10);
+    pm_sp_bump_bucket(mag_model, b);
+    return (extra_bits[b] > 0) ? (bucket_base[b] + pm_sp_decode_eq_bits(d, extra_bits[b])) : bucket_base[b];
+}
+
+static int pm_sp_decode_signed(pm_sp_dec_t *d, int *mag_model, int *sign_model) {
+    static const int extra_bits[10] = { 0, 0, 0, 1, 2, 3, 4, 5, 6, 9 };
+    static const int bucket_base[10] = { 0, 1, 2, 3, 5, 9, 17, 33, 65, 129 };
+    int b = pm_sp_decode_sym(d, mag_model, 10);
+    pm_sp_bump_bucket(mag_model, b);
+    if (b == 0) return 0;
+    int sign_bit = pm_sp_decode_sym(d, sign_model, 2);
+    pm_sp_bump_bin(sign_model, sign_bit);
+    int mag = (extra_bits[b] > 0) ? (bucket_base[b] + pm_sp_decode_eq_bits(d, extra_bits[b])) : bucket_base[b];
+    return sign_bit ? -mag : mag;
+}
+
+static int pm_clamp_u8(int v) {
+    if (v < 0) return 0;
+    if (v > 255) return 255;
+    return v;
+}
+
+static void render_stroke_pack(
+    pm_canvas_t *c,
+    const pm_canvas_meta_t *meta,
+    const uint8_t *data,
+    uint8_t data_len,
+    bool dark_bg
+) {
+    if (data_len < 3u) return;
+    uint8_t hdr = data[0];
+    if (((hdr >> 6) & 0x03u) != 0u) return;
+    int stroke_count = (int)(hdr & 0x3Fu) + 1;
+    uint8_t attr_len = data[1];
+    if (2u + (size_t)attr_len >= (size_t)data_len) return;
+
+    pm_sp_dec_t dec;
+    pm_sp_init(&dec, data, 2u + (size_t)attr_len, (size_t)data_len - 2u - (size_t)attr_len);
+
+    int jump_mag[10] = { 4, 4, 4, 6, 8, 10, 12, 10, 6, 2 };
+    int jump_sign[2] = { 4, 4 };
+    int step_mag[10] = { 16, 14, 10, 8, 6, 4, 2, 1, 1, 1 };
+    int step_sign[2] = { 4, 4 };
+    int cnt_mag[10]  = { 4, 4, 4, 4, 4, 4, 4, 4, 4, 4 };
+    int attr_flag[2] = { 6, 2 };
+
+    size_t attr_pos = 2u;
+    size_t attr_end = 2u + (size_t)attr_len;
+
+    uint16_t active_color = 0x0000u;
+    bool active_eraser = false;
+    uint8_t active_brush = 3u;
+    bool active_smooth = true;
+    uint8_t active_style = 0u;
+    int last_x = 128;
+    int last_y = 128;
+    int total_pts = 0;
+
+    for (int s = 0; s < stroke_count; s++) {
+        bool any_attr = (s == 0);
+        if (s > 0) {
+            int bit = pm_sp_decode_sym(&dec, attr_flag, 2);
+            pm_sp_bump_bin(attr_flag, bit);
+            any_attr = (bit == 1);
+        }
+        if (any_attr) {
+            if (attr_pos >= attr_end) return;
+            uint8_t flags = data[attr_pos++];
+            bool has_color = (flags & 0x80u) != 0u;
+            active_eraser = (flags & 0x40u) != 0u;
+            bool has_style = (flags & 0x20u) != 0u;
+            active_smooth = (flags & 0x10u) != 0u;
+            active_brush = (uint8_t)((flags & 0x0Fu) + 1u);
+            if (has_color) {
+                if (attr_pos + 2u > attr_end) return;
+                active_color = (uint16_t)(((uint16_t)data[attr_pos] << 8) | data[attr_pos + 1u]);
+                attr_pos += 2u;
+            }
+            if (has_style) {
+                if (attr_pos >= attr_end) return;
+                active_style = (uint8_t)(data[attr_pos++] & 0x0Fu);
+            }
+        }
+        int num_pts = pm_sp_decode_unsigned(&dec, cnt_mag) + 1;
+        if (num_pts < 1 || num_pts > (int)PM_MAX_STROKE_POINTS) return;
+        total_pts += num_pts;
+        if (total_pts > 2048) return;
+
+        int jx = pm_sp_decode_signed(&dec, jump_mag, jump_sign);
+        int jy = pm_sp_decode_signed(&dec, jump_mag, jump_sign);
+        int cx = pm_clamp_u8(last_x + jx);
+        int cy = pm_clamp_u8(last_y + jy);
+
+        bool ink = active_eraser ? false : (dark_bg ? (pm_rgb565_luma(active_color) < 128u) : (pm_rgb565_luma(active_color) < 235u));
+        int radius = ((int)active_brush * (int)c->view_w) / (int)((meta->width ? meta->width : 256u) * 2u);
+        int prev_px = map_x(c, meta, cx);
+        int prev_py = map_y(c, meta, cy);
+
+        if (num_pts == 1) {
+            draw_disc(c, meta, prev_px, prev_py, radius, ink, active_eraser, active_style);
+        } else {
+            int vx = pm_sp_decode_signed(&dec, step_mag, step_sign);
+            int vy = pm_sp_decode_signed(&dec, step_mag, step_sign);
+            cx = pm_clamp_u8(cx + vx);
+            cy = pm_clamp_u8(cy + vy);
+            int px = map_x(c, meta, cx);
+            int py = map_y(c, meta, cy);
+            draw_thick_line(c, meta, prev_px, prev_py, px, py, radius, ink, active_eraser, active_style);
+            prev_px = px;
+            prev_py = py;
+            for (int k = 2; k < num_pts; k++) {
+                int rx = pm_sp_decode_signed(&dec, step_mag, step_sign);
+                int ry = pm_sp_decode_signed(&dec, step_mag, step_sign);
+                int dx = (vx / 2) + rx;
+                int dy = (vy / 2) + ry;
+                cx = pm_clamp_u8(cx + dx);
+                cy = pm_clamp_u8(cy + dy);
+                px = map_x(c, meta, cx);
+                py = map_y(c, meta, cy);
+                draw_thick_line(c, meta, prev_px, prev_py, px, py, radius, ink, active_eraser, active_style);
+                prev_px = px;
+                prev_py = py;
+                vx = dx;
+                vy = dy;
+            }
+        }
+        (void)active_smooth;
+        last_x = cx;
+        last_y = cy;
+    }
+}
+
+static bool fb_get_px(const pm_canvas_t *c, int x, int y) {
+    if (x < 0 || x >= (int)PM_CANVAS_W || y < 0 || y >= (int)PM_CANVAS_H) return true;
+    size_t idx = (size_t)y * PM_CANVAS_ROW_BYTES + (size_t)(x >> 3);
+    return (c->fb[idx] & (uint8_t)(0x80u >> (x & 7))) != 0u;
+}
+
+static void render_fill(
+    pm_canvas_t *c,
+    const pm_canvas_meta_t *meta,
+    const uint8_t *data,
+    uint8_t data_len,
+    bool dark_bg
+) {
+    if (data_len < 4u) return;
+    int sx = map_x(c, meta, (int)data[0]);
+    int sy = map_y(c, meta, (int)data[1]);
+    uint16_t color565 = (uint16_t)(((uint16_t)data[2] << 8) | data[3]);
+    bool target_ink = dark_bg ? (pm_rgb565_luma(color565) < 128u) : (pm_rgb565_luma(color565) < 200u);
+    int x_min = (int)c->view_x0;
+    int y_min = (int)c->view_y0;
+    int x_max = (int)(c->view_x0 + c->view_w) - 1;
+    int y_max = (int)(c->view_y0 + c->view_h) - 1;
+    if (sx < x_min || sx > x_max || sy < y_min || sy > y_max) return;
+    bool seed_ink = fb_get_px(c, sx, sy);
+    if (seed_ink == target_ink) return;
+
+    /* Bounded stack-based scanline flood fill (512 B stack, zero malloc) */
+    uint16_t stack_xy[256];
+    int sp = 0;
+    stack_xy[sp++] = (uint16_t)(((uint16_t)sy << 8) | (uint16_t)sx);
+    int visited = 0;
+    while (sp > 0 && visited < 16384) {
+        uint16_t pt = stack_xy[--sp];
+        int x = (int)(pt & 0xFFu);
+        int y = (int)(pt >> 8);
+        if (x < x_min || x > x_max || y < y_min || y > y_max) continue;
+        if (fb_get_px(c, x, y) != seed_ink) continue;
+        int lx = x;
+        while (lx > x_min && fb_get_px(c, lx - 1, y) == seed_ink) lx--;
+        int rx = x;
+        while (rx < x_max && fb_get_px(c, rx + 1, y) == seed_ink) rx++;
+        bool up_pushed = false;
+        bool dn_pushed = false;
+        for (int cx = lx; cx <= rx; cx++) {
+            fb_set_px(c, cx, y, target_ink);
+            visited++;
+            if (y > y_min) {
+                bool up_ok = (fb_get_px(c, cx, y - 1) == seed_ink);
+                if (up_ok && !up_pushed && sp < 256) {
+                    stack_xy[sp++] = (uint16_t)(((uint16_t)(y - 1) << 8) | (uint16_t)cx);
+                    up_pushed = true;
+                } else if (!up_ok) {
+                    up_pushed = false;
+                }
+            }
+            if (y < y_max) {
+                bool dn_ok = (fb_get_px(c, cx, y + 1) == seed_ink);
+                if (dn_ok && !dn_pushed && sp < 256) {
+                    stack_xy[sp++] = (uint16_t)(((uint16_t)(y + 1) << 8) | (uint16_t)cx);
+                    dn_pushed = true;
+                } else if (!dn_ok) {
+                    dn_pushed = false;
+                }
+            }
+        }
+    }
+}
+
 pm_status_t pm_render_slot(
     const pm_reasm_t *reasm,
     int8_t slot_index,
@@ -663,6 +977,18 @@ pm_status_t pm_render_slot(
             case PM_OP_STROKE_DELTA4:
             case PM_OP_STROKE_ABS:
                 render_stroke(canvas, &slot->meta, rec, data, dark_bg);
+                break;
+
+            case PM_OP_STROKE_PACK:
+                render_stroke_pack(canvas, &slot->meta, data, rec->data_len, dark_bg);
+                break;
+
+            case PM_OP_FILL:
+                render_fill(canvas, &slot->meta, data, rec->data_len, dark_bg);
+                break;
+
+            case PM_OP_FRAME_DELTA:
+                /* Frame delta ops apply on top of previous frame; frame 0 static view already renders base elements */
                 break;
 
             case PM_OP_TEXT:

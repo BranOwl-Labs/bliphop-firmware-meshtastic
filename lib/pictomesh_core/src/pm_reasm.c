@@ -223,7 +223,8 @@ pm_ingest_result_t pm_reasm_ingest(
     /* Handle PKT_CANCEL (2) */
     if (env.pkt_type == PM_PKT_CANCEL) {
         int8_t idx = find_slot(r, channel, env.is_direct, effective_sender, env.msg_id);
-        if (idx >= 0) {
+        /* F12: Never mark an already-complete doodle as canceled on a late/spoofed CANCEL! */
+        if (idx >= 0 && !pm_reasm_slot_is_complete(&r->slots[idx])) {
             r->slots[idx].is_canceled = true;
             r->slots[idx].last_rx_ms = now_ms;
             res.status = PM_OK;
@@ -367,16 +368,21 @@ pm_ingest_result_t pm_reasm_ingest(
                         slot, env.seq, tlv_idx, tlv.opcode,
                         tlv.data, hdr_len, active_color565, active_brush_style, cur_frame
                     );
+                    /* F5: Only reset/claim the shared Mini-JBIG raster pool for valid Mini-JBIG headers
+                     * within budget so an undisplayable/oversized photo never destroys an active photo! */
                     if (rh.codec == PM_RASTER_CODEC_MINI_JBIG) {
                         pm_raster_pool_t *rp = &r->raster;
-                        if (!rp->in_use || rp->owner_slot != slot_idx || rp->raster_id != rh.raster_id) {
-                            raster_pool_reset(rp, slot_idx, rh.raster_id);
-                        }
-                        rp->header = rh;
-                        rp->header_received = true;
                         if (rh.total_bytes > PM_RASTER_BUF_BYTES) {
-                            rp->too_large = true;
+                            /* Too large for nRF52 static buffer: do NOT clobber another slot's photo */
+                            if (rp->in_use && rp->owner_slot == slot_idx && rp->raster_id == rh.raster_id) {
+                                rp->too_large = true;
+                            }
                         } else {
+                            if (!rp->in_use || rp->owner_slot != slot_idx || rp->raster_id != rh.raster_id) {
+                                raster_pool_reset(rp, slot_idx, rh.raster_id);
+                            }
+                            rp->header = rh;
+                            rp->header_received = true;
                             bool was_ready = pm_reasm_raster_ready(r, slot_idx, rh.raster_id);
                             raster_write_range(rp, 0, init_bytes, init_len);
                             if (!was_ready && pm_reasm_raster_ready(r, slot_idx, rh.raster_id)) {
@@ -394,11 +400,13 @@ pm_ingest_result_t pm_reasm_ingest(
                 uint16_t clen = 0;
                 if (pm_decode_raster_chunk(tlv.data, tlv.len, &rid, &off, &cbytes, &clen) == PM_OK) {
                     pm_raster_pool_t *rp = &r->raster;
-                    /* Allow early RASTER_CHUNK before RASTER_START for this slot */
-                    if (!rp->in_use || rp->owner_slot != slot_idx) {
+                    /* F5: Do not clobber another slot's already-complete Mini-JBIG raster with early chunks */
+                    bool other_slot_ready = rp->in_use && rp->owner_slot != slot_idx &&
+                        pm_reasm_raster_ready(r, rp->owner_slot, rp->raster_id);
+                    if ((!rp->in_use || rp->owner_slot != slot_idx) && !other_slot_ready) {
                         raster_pool_reset(rp, slot_idx, rid);
                     }
-                    if (rp->owner_slot == slot_idx && rp->raster_id == rid) {
+                    if (rp->in_use && rp->owner_slot == slot_idx && rp->raster_id == rid) {
                         bool was_ready = pm_reasm_raster_ready(r, slot_idx, rid);
                         raster_write_range(rp, off, cbytes, clen);
                         if (!was_ready && pm_reasm_raster_ready(r, slot_idx, rid)) {
@@ -408,11 +416,38 @@ pm_ingest_result_t pm_reasm_ingest(
                 }
                 break;
             }
-            case PM_OP_RASTER_REF: {
+            case PM_OP_RASTER_REF:
+            case PM_OP_STROKE_PACK:
+            case PM_OP_FILL:
+            case PM_OP_FRAME_DELTA: {
+                /* F2: Preserve STROKE_PACK (0x0B), FILL (0x0C), and FRAME_DELTA (0x0A) in TLV Z-order! */
                 store_tlv_record(
                     slot, env.seq, tlv_idx, tlv.opcode,
                     tlv.data, tlv.len, active_color565, active_brush_style, cur_frame
                 );
+                break;
+            }
+            case PM_OP_PLAIN_TEXT: {
+                /* F3: Decode OP_PLAIN_TEXT (0x28) UTF-8 text into slot->transcript so e-ink shows text! */
+                if (tlv.len >= 1u) {
+                    uint8_t flags = tlv.data[0];
+                    size_t off = 1u;
+                    if ((flags & 0x01u) && off + 1u <= tlv.len) off += 1u; /* profileVer */
+                    if ((flags & 0x02u) && off + 4u <= tlv.len) off += 4u; /* createdAtSec */
+                    if ((flags & 0x04u) && off + 2u <= tlv.len) off += 2u; /* replyTargetId */
+                    if (off < tlv.len) {
+                        size_t avail = tlv.len - off;
+                        size_t cur_len = strlen(slot->transcript);
+                        size_t room = (sizeof(slot->transcript) - 1u) > cur_len
+                            ? (sizeof(slot->transcript) - 1u - cur_len) : 0u;
+                        size_t copy_n = avail < room ? avail : room;
+                        if (copy_n > 0u) {
+                            memcpy(slot->transcript + cur_len, tlv.data + off, copy_n);
+                            slot->transcript[cur_len + copy_n] = '\0';
+                            slot->has_transcript = true;
+                        }
+                    }
+                }
                 break;
             }
             case PM_OP_AUDIO_START: {

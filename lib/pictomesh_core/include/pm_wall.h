@@ -70,10 +70,11 @@ typedef struct {
     uint8_t  pkts[PM_WALL_MAX_PKTS_PER_ENTRY][PM_WALL_MAX_PKT_BYTES];
 } pm_wall_entry_t;
 
-/** Compact RAM index entry pointing into a flash segment (16 B). */
+/** Compact RAM index entry pointing into a flash segment (20 B). */
 typedef struct {
     uint32_t wall_seq;
     uint32_t orig_sender;
+    uint32_t rx_epoch_sec; /* F6: Time-bound repeat-author anti-spam check */
     uint32_t offset;
     uint16_t record_bytes;
     uint8_t  seg_id;

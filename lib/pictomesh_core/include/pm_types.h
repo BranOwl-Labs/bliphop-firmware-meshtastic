@@ -43,10 +43,14 @@ extern "C" {
 #define PM_OP_RASTER_CHUNK          0x07u
 #define PM_OP_FRAME_BREAK           0x08u
 #define PM_OP_RASTER_REF            0x09u
+#define PM_OP_FRAME_DELTA           0x0Au
+#define PM_OP_STROKE_PACK           0x0Bu
+#define PM_OP_FILL                  0x0Cu
 #define PM_OP_AUDIO_START           0x20u
 #define PM_OP_AUDIO_CHUNK           0x21u
 #define PM_OP_AUDIO_TRANSCRIPT      0x22u
 #define PM_OP_BRUSH_STYLE           0x24u
+#define PM_OP_PLAIN_TEXT            0x28u
 
 #define PM_BG_PLAIN_WHITE           0u
 #define PM_BG_PICTOCHAT_BLUE_GRID   1u

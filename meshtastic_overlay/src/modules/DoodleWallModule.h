@@ -32,7 +32,8 @@
 #if defined(ARCH_ESP32)
 #define BLIPHOP_WALL_FLASH_BYTES (256u * 1024u) /* 256 KB (~550 - 1,400 doodles) */
 #else
-#define BLIPHOP_WALL_FLASH_BYTES (48u * 1024u)  /* 48 KB safe internal LittleFS (~100 - 250 doodles) */
+/* F1: Keep nRF52 LittleFS usage <= 8 KB (well inside the 28 KB filesystem) so Meshtastic never runs out of flash! */
+#define BLIPHOP_WALL_FLASH_BYTES (8u * 1024u)   /* 8 KB safe internal LittleFS (~20 - 45 doodles) */
 #endif
 #endif
 
