@@ -78,6 +78,16 @@ class PictoMeshModule : public SinglePortModule, private concurrency::OSThread
     /** Returns true when a temporary RAM-only preset scan dwell is currently active. */
     bool isTempPresetActive() const { return temp_active_; }
 
+    /** Returns true when the radio is currently hopped onto a transient RAM-only burst preset/slot. */
+    static bool isBurstActive();
+
+    /**
+     * Router::send() gate while hopped onto a transient burst slot:
+     * allows only locally originated PictoMesh PRIVATE_APP frames (forcing hop_limit=0, want_ack=false)
+     * and drops background telemetry/position/NodeInfo/rebroadcast frames so nothing leaks off-slot.
+     */
+    static bool allowOutboundTxDuringBurst(meshtastic_MeshPacket *p);
+
     /**
      * Passive airspace survey hook called from Router.cpp on RX_SRC_RADIO packets
      * (both pre-filter duplicates and post-decode unique/foreign-encrypted packets).
@@ -116,13 +126,30 @@ class PictoMeshModule : public SinglePortModule, private concurrency::OSThread
     static bool isPrivateEncryptedChannel(uint8_t channel_index);
     static bool isPresetValidForCurrentRegion(meshtastic_Config_LoRaConfig_ModemPreset preset);
     static bool isRadioBusyTx();
+    static bool isRadioBusyRxOrTx();
     static uint8_t computeCurrentSlot1Based();
+    static uint8_t presetSpeedRank(uint8_t preset);
+    static uint16_t burstPacingMsForPreset(uint8_t preset);
 
     void resolveSenderLabel(const pm_reasm_slot_t *slot, char *out, size_t out_cap) const;
     void handleLocalExtControl(uint16_t req_msg_id, const uint8_t *body, size_t body_len);
+    void handleOtaBurstControl(const meshtastic_MeshPacket &mp, const uint8_t *body, size_t body_len);
     void sendLocalExtReply(uint16_t msg_id, const uint8_t *body, size_t body_len);
     void sendCapsReply(uint16_t req_msg_id);
     void sendPresetAck(uint16_t req_msg_id, uint8_t reply_to_sub, uint8_t status);
+    void sendBurstReadyEvent(uint16_t burst_id, uint8_t status, uint8_t active_preset, uint8_t active_slot,
+                             uint8_t decline_reason, uint16_t pacing_ms, int8_t measured_rssi);
+    void sendOtaBurstOffer(uint8_t action, uint16_t burst_id, uint8_t flags, uint8_t target_preset, uint8_t target_slot,
+                           uint8_t dwell_sec, uint8_t start_delay_ds, uint16_t msg_id, uint8_t total_pkts,
+                           int8_t snr_q4, int8_t rssi_dbm, NodeNum to_node, ChannelIndex ch, bool is_direct);
+    void sendOtaBurstReply(uint8_t action, uint16_t burst_id, uint8_t selected_preset, uint8_t decline_reason,
+                           NodeNum to_node, ChannelIndex ch, bool is_direct);
+    bool applyBurstRamTuning(uint8_t target_preset, uint8_t target_slot);
+    void revertBurst(uint8_t notify_status, uint8_t decline_reason, bool notify_phone);
+    bool canEnterBurstDuty(uint32_t now_ms) const;
+    uint8_t sniffQuietestCandidateSlot(uint8_t target_preset, const uint8_t *cands, uint8_t cand_count,
+                                       int8_t *measured_rssi_out);
+    int32_t stepBurstStateMachine(uint32_t now_ms);
     void sendBasemapAck(uint16_t req_msg_id, uint8_t status, uint8_t state, uint16_t offset_or_total);
     void loadBasemapFromFs();
     bool saveBasemapToFs();
@@ -202,6 +229,50 @@ class PictoMeshModule : public SinglePortModule, private concurrency::OSThread
     meshtastic_Config_LoRaConfig saved_lora_ = meshtastic_Config_LoRaConfig_init_zero;
     ChannelIndex saved_primary_ch_index_ = 0;
     meshtastic_Channel saved_primary_ch_ = meshtastic_Channel_init_zero;
+
+    /* RAM-only Proposal A Burst Hopping state machine (never written to flash) */
+    enum BurstPhase : uint8_t {
+        BURST_IDLE = 0,
+        BURST_TX_WAIT_OFFER_DONE = 1,
+        BURST_TX_WAIT_ACK = 2,
+        BURST_TX_WAIT_PONG = 3,
+        BURST_TX_ACTIVE = 4,
+        BURST_TX_ACK_TAIL = 5,
+        BURST_RX_WAIT_ACK_TX = 6,
+        BURST_RX_WAIT_PING = 7,
+        BURST_RX_ACTIVE = 8,
+        BURST_RX_ACK_TAIL = 9,
+    };
+
+    struct BurstState {
+        BurstPhase phase = BURST_IDLE;
+        bool hopped = false;
+        bool is_direct = true;
+        bool is_no_ack_cue = false;
+        bool saw_tx_start = false;
+        bool rx_saw_data = false;
+        uint16_t burst_id = 0;
+        uint16_t msg_id = 0;
+        uint8_t total_pkts = 0;
+        uint8_t target_preset = 0;
+        uint8_t target_slot = 0;
+        uint8_t dwell_sec = 10;
+        int8_t measured_rssi = -128;
+        NodeNum peer_node = 0;
+        ChannelIndex channel = 0;
+        uint32_t hop_started_ms = 0;
+        uint32_t phase_deadline_ms = 0;
+        uint32_t hard_deadline_ms = 0;
+        uint32_t ping_send_at_ms = 0;
+        bool ping_sent = false;
+        uint32_t last_hop_end_ms = 0;
+        uint32_t duty_window_start_ms = 0;
+        uint32_t duty_hopped_ms = 0;
+        meshtastic_Config_LoRaConfig saved_lora = meshtastic_Config_LoRaConfig_init_zero;
+    };
+
+    BurstState burst_;
+    bool burst_policy_enabled_ = true;
 };
 
 #endif /* USE_PICTOMESH */

@@ -34,6 +34,7 @@ namespace {
 constexpr uint8_t kExtPktType = 6u; /* PM_PKT_EXT_CONTROL */
 
 /* Local phone <-> radio EXT_CONTROL sub-opcodes (0x80..0x8F reserved for local FW RPCs; never RF) */
+constexpr uint8_t kExtBurstPolicy       = 0x80u;
 constexpr uint8_t kExtCapsQuery         = 0x81u;
 constexpr uint8_t kExtCapsResp          = 0x82u;
 constexpr uint8_t kExtTempPresetSet     = 0x83u;
@@ -46,7 +47,47 @@ constexpr uint8_t kExtSurveyResp        = 0x89u;
 constexpr uint8_t kExtBasemapBegin      = 0x8Au;
 constexpr uint8_t kExtBasemapChunk      = 0x8Bu;
 constexpr uint8_t kExtBasemapAck        = 0x8Cu;
+constexpr uint8_t kExtBurstBegin        = 0x8Du;
+constexpr uint8_t kExtBurstReady        = 0x8Eu;
+constexpr uint8_t kExtBurstDone         = 0x8Fu;
 constexpr uint8_t kExtReplyWatchdog     = 0xFFu;
+
+/* Over-the-air EXT_CONTROL burst sub-opcodes (hop_limit=0, want_ack=false) */
+constexpr uint8_t kExtOtaBurstOffer     = 0x0Du;
+constexpr uint8_t kExtOtaBurstReply     = 0x0Eu;
+
+constexpr uint8_t kBurstOfferActionOffer = 0x01u;
+constexpr uint8_t kBurstOfferActionPing  = 0x02u;
+constexpr uint8_t kBurstOfferActionDone  = 0x03u;
+
+constexpr uint8_t kBurstReplyActionAck     = 0x01u;
+constexpr uint8_t kBurstReplyActionDecline = 0x02u;
+constexpr uint8_t kBurstReplyActionPong    = 0x03u;
+
+constexpr uint8_t kBurstFlagNoAckCue = 0x01u;
+constexpr uint8_t kBurstFlagIsDirect = 0x02u;
+constexpr uint8_t kBurstFlagSniffRssi = 0x04u;
+
+constexpr uint8_t kBurstDeclineNone           = 0x00u;
+constexpr uint8_t kBurstDeclineBusy           = 0x01u;
+constexpr uint8_t kBurstDeclineLowLink        = 0x02u;
+constexpr uint8_t kBurstDeclineDisabledByUser = 0x03u;
+constexpr uint8_t kBurstDeclineNotAuthorized  = 0x04u;
+
+constexpr uint8_t kFwBurstStatusReady      = 0x00u;
+constexpr uint8_t kFwBurstStatusDeclined   = 0x01u;
+constexpr uint8_t kFwBurstStatusTimeout    = 0x02u;
+constexpr uint8_t kFwBurstStatusBusy       = 0x03u;
+constexpr uint8_t kFwBurstStatusRadioError = 0x04u;
+constexpr uint8_t kFwBurstStatusReverted   = 0x05u;
+constexpr uint8_t kFwBurstStatusRxActive   = 0x06u;
+
+constexpr uint8_t kFwBurstDoneSendOtaDone    = 0x01u;
+constexpr uint8_t kFwBurstDoneAbortImmediate = 0x02u;
+
+constexpr uint32_t kBurstCooldownMs       = 5000UL;
+constexpr uint32_t kBurstDutyWindowMs     = 60000UL;
+constexpr uint32_t kBurstMaxHopInWindowMs = 18000UL; /* <= 30% hopped duty cap */
 
 constexpr uint8_t kCapQuickPresetSwitch = 0x01u;
 constexpr uint8_t kCapTempPresetScan    = 0x02u;
@@ -54,6 +95,7 @@ constexpr uint8_t kCapScanProbe         = 0x04u;
 constexpr uint8_t kCapAirspaceSurvey    = 0x08u;
 constexpr uint8_t kCapVectorBasemap     = 0x10u;
 constexpr uint8_t kCapDoodleWall        = 0x20u;
+constexpr uint8_t kCapBurstHop          = 0x80u;
 
 constexpr uint8_t kBasemapStateEmpty     = 0x00u;
 constexpr uint8_t kBasemapStateReceiving = 0x01u;
@@ -138,6 +180,70 @@ bool PictoMeshModule::isRadioBusyTx()
     return RadioLibInterface::instance && RadioLibInterface::instance->isSending();
 }
 
+bool PictoMeshModule::isRadioBusyRxOrTx()
+{
+    if (!RadioLibInterface::instance) return false;
+    return RadioLibInterface::instance->isSending() || RadioLibInterface::instance->isActivelyReceiving();
+}
+
+bool PictoMeshModule::isBurstActive()
+{
+    return singleton_ && singleton_->burst_.hopped;
+}
+
+bool PictoMeshModule::allowOutboundTxDuringBurst(meshtastic_MeshPacket *p)
+{
+    if (!singleton_ || !singleton_->burst_.hopped) return true;
+    if (!p) return false;
+    const NodeNum myNum = nodeDB ? nodeDB->getNodeNum() : 0u;
+    const bool fromUs = (p->from == 0u) || (myNum != 0u && p->from == myNum);
+    if (!fromUs) return false; /* Suppress FloodingRouter rebroadcasts while hopped */
+    if (p->which_payload_variant != meshtastic_MeshPacket_decoded_tag) return false;
+    if (p->decoded.portnum != meshtastic_PortNum_PRIVATE_APP) return false;
+    if (!pm_is_picto_packet(p->decoded.payload.bytes, p->decoded.payload.size)) return false;
+
+    /* Enforce zero ReliableRouter ghost retransmissions and zero repeater flooding on burst slot */
+    p->want_ack = false;
+    p->hop_limit = 0;
+
+    if (singleton_->burst_.phase == BURST_TX_ACTIVE) {
+        const uint32_t idle_ms = (singleton_->burst_.target_preset == meshtastic_Config_LoRaConfig_ModemPreset_SHORT_TURBO ||
+                                  singleton_->burst_.target_preset == meshtastic_Config_LoRaConfig_ModemPreset_SHORT_FAST)
+                                     ? 2500UL
+                                     : 4500UL;
+        singleton_->burst_.phase_deadline_ms = millis() + idle_ms;
+    }
+    return true;
+}
+
+uint8_t PictoMeshModule::presetSpeedRank(uint8_t preset)
+{
+    switch (preset) {
+    case meshtastic_Config_LoRaConfig_ModemPreset_VERY_LONG_SLOW: return 0u;
+    case meshtastic_Config_LoRaConfig_ModemPreset_LONG_SLOW:      return 1u;
+    case meshtastic_Config_LoRaConfig_ModemPreset_LONG_MODERATE:  return 2u;
+    case meshtastic_Config_LoRaConfig_ModemPreset_LONG_FAST:      return 3u;
+    case meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_SLOW:    return 4u;
+    case meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_FAST:    return 5u;
+    case meshtastic_Config_LoRaConfig_ModemPreset_SHORT_SLOW:     return 6u;
+    case meshtastic_Config_LoRaConfig_ModemPreset_SHORT_FAST:     return 7u;
+    case meshtastic_Config_LoRaConfig_ModemPreset_SHORT_TURBO:    return 8u;
+    default:                                                      return 3u;
+    }
+}
+
+uint16_t PictoMeshModule::burstPacingMsForPreset(uint8_t preset)
+{
+    switch (preset) {
+    case meshtastic_Config_LoRaConfig_ModemPreset_SHORT_TURBO: return 140u;
+    case meshtastic_Config_LoRaConfig_ModemPreset_SHORT_FAST:  return 280u;
+    case meshtastic_Config_LoRaConfig_ModemPreset_SHORT_SLOW:  return 480u;
+    case meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_FAST: return 750u;
+    case meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_SLOW: return 1300u;
+    default:                                                   return 2200u;
+    }
+}
+
 uint8_t PictoMeshModule::computeCurrentSlot1Based()
 {
     if (!myRegion) return (uint8_t)(config.lora.channel_num & 0xFFu);
@@ -171,12 +277,17 @@ bool PictoMeshModule::checkReconfigureHealth(meshtastic_CriticalErrorCode prev_e
 
 int32_t PictoMeshModule::runOnce()
 {
+    const uint32_t now = millis();
+    int32_t burst_next = INT32_MAX;
+    if (burst_.phase != BURST_IDLE) {
+        burst_next = stepBurstStateMachine(now);
+    }
+
     if (!temp_active_) {
         scan_probe_window_active_ = false;
         scan_probe_saw_tx_ = false;
-        return INT32_MAX;
+        return burst_next;
     }
-    const uint32_t now = millis();
 
     /* Close brief single-probe TX window as soon as the probe finishes TX or window expires */
     if (scan_probe_window_active_) {
@@ -193,15 +304,17 @@ int32_t PictoMeshModule::runOnce()
         }
     }
 
+    int32_t temp_next = scan_probe_window_active_ ? 200 : 500;
     if ((int32_t)(now - temp_expires_ms_) >= 0) {
         if (isRadioBusyTx()) {
-            return 250; /* Let any in-flight probe finish cleanly before reverting */
+            temp_next = 250; /* Let any in-flight probe finish cleanly before reverting */
+        } else {
+            LOG_INFO("PictoMesh: temp preset TTL expired, reverting to home preset");
+            revertTempPreset(kExtReplyWatchdog, 1u, true);
+            temp_next = INT32_MAX;
         }
-        LOG_INFO("PictoMesh: temp preset TTL expired, reverting to home preset");
-        revertTempPreset(kExtReplyWatchdog, 1u, true);
-        return 5000;
     }
-    return scan_probe_window_active_ ? 200 : 500;
+    return (burst_next < temp_next) ? burst_next : temp_next;
 }
 
 void PictoMeshModule::sendLocalExtReply(uint16_t msg_id, const uint8_t *body, size_t body_len)
@@ -246,7 +359,8 @@ void PictoMeshModule::sendCapsReply(uint16_t req_msg_id)
     uint8_t resp[10];
     resp[0] = kExtCapsResp;
     resp[1] = 1u; /* protoVersion */
-    uint8_t caps = (uint8_t)(kCapQuickPresetSwitch | kCapTempPresetScan | kCapScanProbe | kCapAirspaceSurvey);
+    uint8_t caps = (uint8_t)(kCapQuickPresetSwitch | kCapTempPresetScan | kCapScanProbe |
+                             kCapAirspaceSurvey | kCapBurstHop);
 #ifdef MESHTASTIC_INCLUDE_INKHUD
     caps |= kCapVectorBasemap;
 #endif
@@ -544,6 +658,8 @@ void PictoMeshModule::observeAirspacePacket(const meshtastic_MeshPacket *p, bool
 void PictoMeshModule::recordAirspacePacket(const meshtastic_MeshPacket *p, bool is_duplicate, uint32_t toa_ms)
 {
     if (!p) return;
+    /* Do not pollute home-slot airspace survey counters with transient off-slot burst traffic */
+    if (burst_.hopped) return;
     /* Ignore self-originated & phone->radio local loopback RPCs (from == 0 or myNodeNum) */
     if (p->from == 0u || (nodeDB && p->from == nodeDB->getNodeNum())) return;
 
@@ -717,6 +833,142 @@ void PictoMeshModule::handleLocalExtControl(uint16_t req_msg_id, const uint8_t *
         return;
     }
 
+    if (sub == kExtBurstPolicy) {
+        if (body_len >= 2u) {
+            burst_policy_enabled_ = (body[1] != 0u);
+            LOG_INFO("PictoMesh: burst hopping policy set to %s", burst_policy_enabled_ ? "ENABLED" : "DISABLED");
+        }
+        return;
+    }
+
+    if (sub == kExtBurstBegin) {
+        if (body_len < 18u) {
+            sendBurstReadyEvent(0u, kFwBurstStatusRadioError, (uint8_t)config.lora.modem_preset,
+                                computeCurrentSlot1Based(), kBurstDeclineNone, 0u, -128);
+            return;
+        }
+        const uint16_t burst_id = (uint16_t)(((uint16_t)body[1] << 8) | body[2]);
+        const uint8_t flags = body[3];
+        const uint8_t req_preset = body[4];
+        uint8_t req_slot = body[5];
+        uint8_t dwell_sec = body[6];
+        if (dwell_sec < 4u) dwell_sec = 4u;
+        if (dwell_sec > 30u) dwell_sec = 30u;
+        const uint16_t msg_id = (uint16_t)(((uint16_t)body[7] << 8) | body[8]);
+        const uint8_t total_pkts = body[9];
+        const NodeNum to_node = ((uint32_t)body[10] << 24) | ((uint32_t)body[11] << 16) |
+                                ((uint32_t)body[12] << 8) | (uint32_t)body[13];
+        const ChannelIndex ch = (ChannelIndex)body[14];
+        const int8_t snr_q4 = (int8_t)body[15];
+        const int8_t rssi_dbm = (int8_t)body[16];
+        const uint8_t cand_count = body[17];
+
+        if (!burst_policy_enabled_) {
+            sendBurstReadyEvent(burst_id, kFwBurstStatusDeclined, (uint8_t)config.lora.modem_preset,
+                                computeCurrentSlot1Based(), kBurstDeclineDisabledByUser, 0u, -128);
+            return;
+        }
+        if (temp_active_ || burst_.phase != BURST_IDLE || isRadioBusyRxOrTx() ||
+            !config.lora.use_preset || !config.lora.tx_enabled ||
+            config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET) {
+            sendBurstReadyEvent(burst_id, kFwBurstStatusBusy, (uint8_t)config.lora.modem_preset,
+                                computeCurrentSlot1Based(), kBurstDeclineBusy, 0u, -128);
+            return;
+        }
+        const uint32_t now_ms = millis();
+        if (!canEnterBurstDuty(now_ms)) {
+            sendBurstReadyEvent(burst_id, kFwBurstStatusBusy, (uint8_t)config.lora.modem_preset,
+                                computeCurrentSlot1Based(), kBurstDeclineBusy, 0u, -128);
+            return;
+        }
+        if (req_preset > 9u || !isPresetValidForCurrentRegion((meshtastic_Config_LoRaConfig_ModemPreset)req_preset)) {
+            sendBurstReadyEvent(burst_id, kFwBurstStatusDeclined, (uint8_t)config.lora.modem_preset,
+                                computeCurrentSlot1Based(), kBurstDeclineLowLink, 0u, -128);
+            return;
+        }
+
+        const bool is_direct = (flags & kBurstFlagIsDirect) != 0u;
+        const bool is_no_ack_cue = (flags & kBurstFlagNoAckCue) != 0u;
+        if (!is_direct && !isPrivateEncryptedChannel(ch)) {
+            sendBurstReadyEvent(burst_id, kFwBurstStatusDeclined, (uint8_t)config.lora.modem_preset,
+                                computeCurrentSlot1Based(), kBurstDeclineNotAuthorized, 0u, -128);
+            return;
+        }
+
+        /* Optional ~2ms/slot pre-offer instant RSSI sniff across clean candidates to dodge local emitters */
+        int8_t measured_rssi = -128;
+        if ((flags & kBurstFlagSniffRssi) != 0u && cand_count > 0u && body_len >= (size_t)(18u + cand_count)) {
+            uint8_t best = sniffQuietestCandidateSlot(req_preset, body + 18u, cand_count, &measured_rssi);
+            if (best > 0u) {
+                req_slot = best;
+            }
+        }
+
+        burst_.burst_id = burst_id;
+        burst_.msg_id = msg_id;
+        burst_.total_pkts = total_pkts;
+        burst_.target_preset = req_preset;
+        burst_.target_slot = req_slot;
+        burst_.dwell_sec = dwell_sec;
+        burst_.measured_rssi = measured_rssi;
+        burst_.peer_node = to_node;
+        burst_.channel = ch;
+        burst_.is_direct = is_direct;
+        burst_.is_no_ack_cue = is_no_ack_cue;
+        burst_.hopped = false;
+        burst_.saw_tx_start = false;
+        burst_.ping_sent = false;
+        burst_.saved_lora = config.lora;
+
+        const uint8_t ota_flags = is_no_ack_cue ? kBurstFlagNoAckCue : 0u;
+        const uint8_t start_delay_ds = is_no_ack_cue ? 8u : 1u;
+        sendOtaBurstOffer(kBurstOfferActionOffer, burst_id, ota_flags, req_preset, req_slot,
+                          dwell_sec, start_delay_ds, msg_id, total_pkts, snr_q4, rssi_dbm,
+                          to_node, ch, is_direct);
+
+        if (is_no_ack_cue) {
+            burst_.phase = BURST_TX_WAIT_OFFER_DONE;
+            burst_.phase_deadline_ms = now_ms + 2200UL;
+            burst_.hard_deadline_ms = now_ms + ((uint32_t)dwell_sec * 1000UL) + 4000UL;
+        } else {
+            burst_.phase = BURST_TX_WAIT_ACK;
+            burst_.phase_deadline_ms = now_ms + 2600UL;
+            burst_.hard_deadline_ms = now_ms + ((uint32_t)dwell_sec * 1000UL) + 5000UL;
+        }
+        setIntervalFromNow(40);
+        LOG_INFO("PictoMesh: burst #%u initiated (%s, preset=%u, slot=%u, sniff=%ddBm)",
+                 (unsigned)burst_id, is_no_ack_cue ? "group-cue" : "dm-ack",
+                 (unsigned)req_preset, (unsigned)req_slot, (int)measured_rssi);
+        return;
+    }
+
+    if (sub == kExtBurstDone) {
+        if (body_len < 4u) return;
+        const uint16_t burst_id = (uint16_t)(((uint16_t)body[1] << 8) | body[2]);
+        const uint8_t done_flags = body[3];
+        if (burst_.phase == BURST_IDLE || (burst_id != 0u && burst_.burst_id != burst_id)) {
+            return;
+        }
+        const bool abort_now = (done_flags & kFwBurstDoneAbortImmediate) != 0u;
+        const bool send_ota = (done_flags & kFwBurstDoneSendOtaDone) != 0u;
+        if (!abort_now && burst_.hopped && burst_.phase == BURST_TX_ACTIVE) {
+            if (send_ota) {
+                sendOtaBurstOffer(kBurstOfferActionDone, burst_.burst_id,
+                                  burst_.is_no_ack_cue ? kBurstFlagNoAckCue : 0u,
+                                  burst_.target_preset, burst_.target_slot, burst_.dwell_sec, 0u,
+                                  burst_.msg_id, burst_.total_pkts, 0, -128,
+                                  burst_.peer_node, burst_.channel, burst_.is_direct);
+            }
+            /* Hold fast slot briefly so DM receiver can return EXT_DM_ACK at 0 LongFast airtime */
+            burst_.phase = BURST_TX_ACK_TAIL;
+            burst_.phase_deadline_ms = millis() + (burst_.is_direct ? 750UL : 350UL);
+            setIntervalFromNow(50);
+            return;
+        }
+        revertBurst(kFwBurstStatusReverted, kBurstDeclineNone, true);
+        return;
+    }
+
     if (sub == kExtSurveyQuery) {
         const bool reset_after = (body_len >= 2u) && ((body[1] & kSurveyFlagResetAfterRead) != 0u);
         sendSurveyReply(req_msg_id, reset_after);
@@ -741,7 +993,7 @@ void PictoMeshModule::handleLocalExtControl(uint16_t req_msg_id, const uint8_t *
             sendPresetAck(req_msg_id, kExtTempPresetSet, kStatusRegionChangeRequiresReboot);
             return;
         }
-        if (isRadioBusyTx()) {
+        if (isRadioBusyTx() || burst_.phase != BURST_IDLE) {
             sendPresetAck(req_msg_id, kExtTempPresetSet, kStatusBusy);
             return;
         }
@@ -1051,6 +1303,518 @@ void PictoMeshModule::handleLocalExtControl(uint16_t req_msg_id, const uint8_t *
     }
 }
 
+void PictoMeshModule::sendBurstReadyEvent(uint16_t burst_id, uint8_t status, uint8_t active_preset, uint8_t active_slot,
+                                          uint8_t decline_reason, uint16_t pacing_ms, int8_t measured_rssi)
+{
+    uint8_t resp[10];
+    resp[0] = kExtBurstReady;
+    resp[1] = (uint8_t)((burst_id >> 8) & 0xFFu);
+    resp[2] = (uint8_t)(burst_id & 0xFFu);
+    resp[3] = status;
+    resp[4] = active_preset;
+    resp[5] = active_slot;
+    resp[6] = decline_reason;
+    resp[7] = (uint8_t)((pacing_ms >> 8) & 0xFFu);
+    resp[8] = (uint8_t)(pacing_ms & 0xFFu);
+    resp[9] = (uint8_t)measured_rssi;
+    sendLocalExtReply(burst_id ? burst_id : 1u, resp, sizeof(resp));
+}
+
+void PictoMeshModule::sendOtaBurstOffer(uint8_t action, uint16_t burst_id, uint8_t flags, uint8_t target_preset,
+                                        uint8_t target_slot, uint8_t dwell_sec, uint8_t start_delay_ds, uint16_t msg_id,
+                                        uint8_t total_pkts, int8_t snr_q4, int8_t rssi_dbm, NodeNum to_node,
+                                        ChannelIndex ch, bool is_direct)
+{
+    if (!router || !service) return;
+    meshtastic_MeshPacket *p = router->allocForSending();
+    if (!p) return;
+
+    p->to = is_direct ? to_node : NODENUM_BROADCAST;
+    p->channel = ch;
+    p->hop_limit = 0;
+    p->want_ack = false;
+    p->pki_encrypted = is_direct;
+    p->priority = meshtastic_MeshPacket_Priority_RELIABLE;
+    p->which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    p->decoded.portnum = meshtastic_PortNum_PRIVATE_APP;
+
+    uint8_t *out = p->decoded.payload.bytes;
+    out[0] = 0x50u; /* 'P' */
+    out[1] = 0x4Du; /* 'M' */
+    out[2] = (uint8_t)((1u << 6) | (kExtPktType << 3) | (is_direct ? 0x02u : 0x00u));
+    out[3] = (uint8_t)((burst_id >> 8) & 0xFFu);
+    out[4] = (uint8_t)(burst_id & 0xFFu);
+    out[5] = 0u;
+    out[6] = 1u;
+    out[7] = kExtOtaBurstOffer;
+    out[8] = action;
+    out[9] = (uint8_t)((burst_id >> 8) & 0xFFu);
+    out[10] = (uint8_t)(burst_id & 0xFFu);
+    out[11] = flags;
+    out[12] = target_preset;
+    out[13] = target_slot;
+    out[14] = dwell_sec;
+    out[15] = start_delay_ds;
+    out[16] = (uint8_t)((msg_id >> 8) & 0xFFu);
+    out[17] = (uint8_t)(msg_id & 0xFFu);
+    out[18] = total_pkts;
+    out[19] = (uint8_t)snr_q4;
+    out[20] = (uint8_t)rssi_dbm;
+    p->decoded.payload.size = 21u;
+
+    service->sendToMesh(p);
+}
+
+void PictoMeshModule::sendOtaBurstReply(uint8_t action, uint16_t burst_id, uint8_t selected_preset, uint8_t decline_reason,
+                                        NodeNum to_node, ChannelIndex ch, bool is_direct)
+{
+    if (!router || !service) return;
+    meshtastic_MeshPacket *p = router->allocForSending();
+    if (!p) return;
+
+    p->to = to_node;
+    p->channel = ch;
+    p->hop_limit = 0;
+    p->want_ack = false;
+    p->pki_encrypted = is_direct;
+    p->priority = meshtastic_MeshPacket_Priority_RELIABLE;
+    p->which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    p->decoded.portnum = meshtastic_PortNum_PRIVATE_APP;
+
+    uint8_t *out = p->decoded.payload.bytes;
+    out[0] = 0x50u;
+    out[1] = 0x4Du;
+    out[2] = (uint8_t)((1u << 6) | (kExtPktType << 3) | (is_direct ? 0x02u : 0x00u));
+    out[3] = (uint8_t)((burst_id >> 8) & 0xFFu);
+    out[4] = (uint8_t)(burst_id & 0xFFu);
+    out[5] = 0u;
+    out[6] = 1u;
+    out[7] = kExtOtaBurstReply;
+    out[8] = action;
+    out[9] = (uint8_t)((burst_id >> 8) & 0xFFu);
+    out[10] = (uint8_t)(burst_id & 0xFFu);
+    out[11] = selected_preset;
+    out[12] = decline_reason;
+    p->decoded.payload.size = 13u;
+
+    service->sendToMesh(p);
+}
+
+bool PictoMeshModule::canEnterBurstDuty(uint32_t now_ms) const
+{
+    if (burst_.last_hop_end_ms != 0u && (uint32_t)(now_ms - burst_.last_hop_end_ms) < kBurstCooldownMs) {
+        return false;
+    }
+    if (burst_.duty_window_start_ms != 0u && (uint32_t)(now_ms - burst_.duty_window_start_ms) < kBurstDutyWindowMs) {
+        if (burst_.duty_hopped_ms >= kBurstMaxHopInWindowMs) {
+            return false;
+        }
+    }
+    return true;
+}
+
+uint8_t PictoMeshModule::sniffQuietestCandidateSlot(uint8_t target_preset, const uint8_t *cands, uint8_t cand_count,
+                                                    int8_t *measured_rssi_out)
+{
+    if (measured_rssi_out) *measured_rssi_out = -128;
+    if (!cands || cand_count == 0u || !RadioLibInterface::instance || !service) return 0u;
+    if (isRadioBusyRxOrTx()) return cands[0];
+
+    const uint8_t n = (cand_count > 4u) ? 4u : cand_count;
+    const meshtastic_Config_LoRaConfig saved = config.lora;
+    uint8_t best_slot = cands[0];
+    int16_t best_rssi = 0;
+    bool got_valid = false;
+
+    const auto prev_err = error_code;
+    const uint32_t prev_err_addr = error_address;
+
+    for (uint8_t i = 0u; i < n; i++) {
+        if (cands[i] == 0u) continue;
+        config.lora.use_preset = true;
+        config.lora.modem_preset = (meshtastic_Config_LoRaConfig_ModemPreset)target_preset;
+        config.lora.channel_num = cands[i];
+        config.lora.tx_enabled = false;
+        service->configChanged.notifyObservers(NULL);
+        delay(2);
+        const int16_t rssi = RadioLibInterface::instance->sampleInstantRssi();
+        if (rssi > -128 && rssi < 0) {
+            if (!got_valid || rssi < best_rssi) {
+                best_rssi = rssi;
+                best_slot = cands[i];
+                got_valid = true;
+            }
+        }
+    }
+
+    /* Restore home slot cleanly before transmitting BURST_OFFER */
+    config.lora = saved;
+    service->configChanged.notifyObservers(NULL);
+    checkReconfigureHealth(prev_err, prev_err_addr);
+
+    if (measured_rssi_out && got_valid) {
+        *measured_rssi_out = (int8_t)((best_rssi < -127) ? -127 : best_rssi);
+    }
+    return best_slot;
+}
+
+bool PictoMeshModule::applyBurstRamTuning(uint8_t target_preset, uint8_t target_slot)
+{
+    if (!service) return false;
+    const auto prev_err = error_code;
+    const uint32_t prev_err_addr = error_address;
+
+    config.lora.use_preset = true;
+    config.lora.modem_preset = (meshtastic_Config_LoRaConfig_ModemPreset)target_preset;
+    config.lora.channel_num = target_slot; /* 0 keeps default slot (e.g. single-slot EU_868) */
+    service->configChanged.notifyObservers(NULL);
+
+    if (!checkReconfigureHealth(prev_err, prev_err_addr)) {
+        return false;
+    }
+    burst_.hopped = true;
+    burst_.hop_started_ms = millis();
+    return true;
+}
+
+void PictoMeshModule::revertBurst(uint8_t notify_status, uint8_t decline_reason, bool notify_phone)
+{
+    const uint16_t old_burst_id = burst_.burst_id;
+    const bool was_hopped = burst_.hopped;
+    const uint32_t now_ms = millis();
+
+    if (was_hopped) {
+        if (RadioLibInterface::instance) {
+            RadioLibInterface::instance->flushPendingTxQueue();
+        }
+        config.lora = burst_.saved_lora;
+        const auto prev_err = error_code;
+        const uint32_t prev_err_addr = error_address;
+        if (service) {
+            service->configChanged.notifyObservers(NULL);
+        }
+        if (!checkReconfigureHealth(prev_err, prev_err_addr)) {
+            notify_status = kFwBurstStatusRadioError;
+        }
+        const uint32_t hop_dur = (uint32_t)(now_ms - burst_.hop_started_ms);
+        if (burst_.duty_window_start_ms == 0u || (uint32_t)(now_ms - burst_.duty_window_start_ms) >= kBurstDutyWindowMs) {
+            burst_.duty_window_start_ms = now_ms ? now_ms : 1u;
+            burst_.duty_hopped_ms = hop_dur;
+        } else {
+            burst_.duty_hopped_ms += hop_dur;
+        }
+        burst_.last_hop_end_ms = now_ms ? now_ms : 1u;
+        LOG_INFO("PictoMesh: burst #%u reverted to home preset=%u slot=%u (hopped %lums)",
+                 (unsigned)old_burst_id, (unsigned)config.lora.modem_preset,
+                 (unsigned)computeCurrentSlot1Based(), (unsigned long)hop_dur);
+    }
+
+    burst_.phase = BURST_IDLE;
+    burst_.hopped = false;
+    burst_.saw_tx_start = false;
+    burst_.rx_saw_data = false;
+    burst_.ping_sent = false;
+    burst_.burst_id = 0;
+
+    if (notify_phone) {
+        sendBurstReadyEvent(old_burst_id, notify_status, (uint8_t)config.lora.modem_preset,
+                            computeCurrentSlot1Based(), decline_reason, 0u, -128);
+    }
+}
+
+int32_t PictoMeshModule::stepBurstStateMachine(uint32_t now_ms)
+{
+    if (burst_.phase == BURST_IDLE) return INT32_MAX;
+
+    if (burst_.hard_deadline_ms != 0u && (int32_t)(now_ms - burst_.hard_deadline_ms) >= 0) {
+        if (isRadioBusyTx()) return 60;
+        LOG_WARN("PictoMesh: burst #%u hard watchdog expired", (unsigned)burst_.burst_id);
+        revertBurst(kFwBurstStatusTimeout, kBurstDeclineNone, true);
+        return INT32_MAX;
+    }
+
+    const bool phase_expired = (burst_.phase_deadline_ms != 0u) && ((int32_t)(now_ms - burst_.phase_deadline_ms) >= 0);
+
+    switch (burst_.phase) {
+    case BURST_TX_WAIT_OFFER_DONE: {
+        const bool tx_now = isRadioBusyTx();
+        if (tx_now) burst_.saw_tx_start = true;
+        if ((burst_.saw_tx_start && !tx_now) || phase_expired) {
+            if (tx_now) return 40;
+            if (!applyBurstRamTuning(burst_.target_preset, burst_.target_slot)) {
+                revertBurst(kFwBurstStatusRadioError, kBurstDeclineNone, true);
+                return INT32_MAX;
+            }
+            burst_.phase = BURST_TX_ACTIVE;
+            burst_.phase_deadline_ms = now_ms + 3500UL;
+            const uint16_t pacing = burstPacingMsForPreset(burst_.target_preset);
+            sendBurstReadyEvent(burst_.burst_id, kFwBurstStatusReady, burst_.target_preset,
+                                computeCurrentSlot1Based(), kBurstDeclineNone, pacing, burst_.measured_rssi);
+            return 100;
+        }
+        return 40;
+    }
+    case BURST_TX_WAIT_ACK:
+        if (phase_expired) {
+            LOG_INFO("PictoMesh: burst #%u timed out waiting for BURST_REPLY(ACK)", (unsigned)burst_.burst_id);
+            revertBurst(kFwBurstStatusTimeout, kBurstDeclineNone, true);
+            return INT32_MAX;
+        }
+        return 60;
+
+    case BURST_TX_WAIT_PONG:
+        if (!burst_.ping_sent && (int32_t)(now_ms - burst_.ping_send_at_ms) >= 0) {
+            burst_.ping_sent = true;
+            sendOtaBurstOffer(kBurstOfferActionPing, burst_.burst_id, 0u, burst_.target_preset, burst_.target_slot,
+                              burst_.dwell_sec, 0u, burst_.msg_id, burst_.total_pkts, 0, -128,
+                              burst_.peer_node, burst_.channel, true);
+        }
+        if (phase_expired) {
+            if (isRadioBusyTx()) return 40;
+            LOG_INFO("PictoMesh: burst #%u timed out waiting for BURST_PONG; reverting", (unsigned)burst_.burst_id);
+            revertBurst(kFwBurstStatusTimeout, kBurstDeclineLowLink, true);
+            return INT32_MAX;
+        }
+        return 40;
+
+    case BURST_TX_ACTIVE:
+        if (phase_expired) {
+            if (isRadioBusyTx()) return 60;
+            revertBurst(kFwBurstStatusReverted, kBurstDeclineNone, true);
+            return INT32_MAX;
+        }
+        return 100;
+
+    case BURST_TX_ACK_TAIL:
+    case BURST_RX_ACK_TAIL:
+        if (phase_expired) {
+            if (isRadioBusyTx()) return 50;
+            revertBurst(kFwBurstStatusReverted, kBurstDeclineNone, true);
+            return INT32_MAX;
+        }
+        return 60;
+
+    case BURST_RX_WAIT_ACK_TX: {
+        const bool tx_now = isRadioBusyTx();
+        if (tx_now) burst_.saw_tx_start = true;
+        if ((burst_.saw_tx_start && !tx_now) || phase_expired) {
+            if (tx_now) return 40;
+            if (!applyBurstRamTuning(burst_.target_preset, burst_.target_slot)) {
+                revertBurst(kFwBurstStatusRadioError, kBurstDeclineNone, true);
+                return INT32_MAX;
+            }
+            burst_.phase = BURST_RX_WAIT_PING;
+            burst_.phase_deadline_ms = now_ms + 1300UL;
+            sendBurstReadyEvent(burst_.burst_id, kFwBurstStatusRxActive, burst_.target_preset,
+                                computeCurrentSlot1Based(), kBurstDeclineNone, 0u, -128);
+            return 50;
+        }
+        return 40;
+    }
+    case BURST_RX_WAIT_PING:
+    case BURST_RX_ACTIVE:
+        if (phase_expired) {
+            if (isRadioBusyTx()) return 50;
+            revertBurst(kFwBurstStatusReverted, kBurstDeclineNone, true);
+            return INT32_MAX;
+        }
+        return 80;
+
+    default:
+        return INT32_MAX;
+    }
+}
+
+void PictoMeshModule::handleOtaBurstControl(const meshtastic_MeshPacket &mp, const uint8_t *body, size_t body_len)
+{
+    if (!body || body_len < 6u) return;
+    const uint8_t sub = body[0];
+    const uint32_t now_ms = millis();
+    const NodeNum myNum = nodeDB ? nodeDB->getNodeNum() : 0u;
+    const bool is_direct = !isBroadcast(mp.to);
+
+    if (sub == kExtOtaBurstOffer && body_len >= 14u) {
+        const uint8_t action = body[1];
+        const uint16_t burst_id = (uint16_t)(((uint16_t)body[2] << 8) | body[3]);
+        const uint8_t flags = body[4];
+        const uint8_t target_preset = body[5];
+        const uint8_t target_slot = body[6];
+        uint8_t dwell_sec = body[7];
+        if (dwell_sec < 4u) dwell_sec = 4u;
+        if (dwell_sec > 30u) dwell_sec = 30u;
+        const uint16_t msg_id = (uint16_t)(((uint16_t)body[9] << 8) | body[10]);
+        const uint8_t total_pkts = body[11];
+        const bool is_no_ack_cue = (flags & kBurstFlagNoAckCue) != 0u;
+
+        if (action == kBurstOfferActionPing) {
+            if (burst_.phase == BURST_RX_WAIT_PING && burst_.burst_id == burst_id && mp.from == burst_.peer_node) {
+                sendOtaBurstReply(kBurstReplyActionPong, burst_id, burst_.target_preset, kBurstDeclineNone,
+                                  mp.from, mp.channel, true);
+                burst_.phase = BURST_RX_ACTIVE;
+                const uint32_t idle_ms = (burst_.target_preset == meshtastic_Config_LoRaConfig_ModemPreset_SHORT_TURBO ||
+                                          burst_.target_preset == meshtastic_Config_LoRaConfig_ModemPreset_SHORT_FAST)
+                                             ? 2200UL
+                                             : 4500UL;
+                burst_.phase_deadline_ms = now_ms + idle_ms;
+                setIntervalFromNow(50);
+            }
+            return;
+        }
+
+        if (action == kBurstOfferActionDone) {
+            if ((burst_.phase == BURST_RX_ACTIVE || burst_.phase == BURST_RX_WAIT_PING) &&
+                burst_.burst_id == burst_id && mp.from == burst_.peer_node) {
+                burst_.phase = BURST_RX_ACK_TAIL;
+                burst_.phase_deadline_ms = now_ms + (burst_.is_direct ? 700UL : 200UL);
+                setIntervalFromNow(50);
+            }
+            return;
+        }
+
+        if (action != kBurstOfferActionOffer) return;
+
+        /* Auth guard: reject offers on public/default-PSK channels or from ignored peers */
+        const bool is_authed = mp.pki_encrypted || isPrivateEncryptedChannel(mp.channel);
+        const meshtastic_NodeInfoLite *sender_node = nodeDB ? nodeDB->getMeshNode(mp.from) : nullptr;
+        const bool is_ignored = sender_node && sender_node->is_ignored;
+        if (!is_authed || is_ignored) {
+            if (is_direct && !is_no_ack_cue) {
+                sendOtaBurstReply(kBurstReplyActionDecline, burst_id, (uint8_t)config.lora.modem_preset,
+                                  kBurstDeclineNotAuthorized, mp.from, mp.channel, true);
+            }
+            return;
+        }
+        if (!burst_policy_enabled_) {
+            if (is_direct && !is_no_ack_cue) {
+                sendOtaBurstReply(kBurstReplyActionDecline, burst_id, (uint8_t)config.lora.modem_preset,
+                                  kBurstDeclineDisabledByUser, mp.from, mp.channel, true);
+            }
+            return;
+        }
+
+        /* Glare tie-breaker: lower senderNodeNum wins if both sides sent OFFER simultaneously */
+        if (burst_.phase == BURST_TX_WAIT_ACK && mp.from < myNum) {
+            LOG_INFO("PictoMesh: burst glare resolved in favor of lower peer 0x%08lx", (unsigned long)mp.from);
+            revertBurst(kFwBurstStatusBusy, kBurstDeclineBusy, true);
+        }
+
+        if (temp_active_ || burst_.phase != BURST_IDLE || !config.lora.use_preset ||
+            !canEnterBurstDuty(now_ms)) {
+            if (is_direct && !is_no_ack_cue) {
+                sendOtaBurstReply(kBurstReplyActionDecline, burst_id, (uint8_t)config.lora.modem_preset,
+                                  kBurstDeclineBusy, mp.from, mp.channel, true);
+            }
+            return;
+        }
+
+        /* Receiver link-margin voting on inbound OFFER */
+        uint8_t selected_preset = target_preset;
+        if (selected_preset > 9u || !isPresetValidForCurrentRegion((meshtastic_Config_LoRaConfig_ModemPreset)selected_preset)) {
+            selected_preset = (uint8_t)meshtastic_Config_LoRaConfig_ModemPreset_SHORT_FAST;
+        }
+        if (!is_no_ack_cue) {
+            uint8_t rx_max_preset = (uint8_t)config.lora.modem_preset;
+            if (mp.rx_rssi > -98 && mp.rx_snr > 4.0f &&
+                isPresetValidForCurrentRegion(meshtastic_Config_LoRaConfig_ModemPreset_SHORT_TURBO)) {
+                rx_max_preset = (uint8_t)meshtastic_Config_LoRaConfig_ModemPreset_SHORT_TURBO;
+            } else if (mp.rx_rssi > -106 && mp.rx_snr > -2.0f) {
+                rx_max_preset = (uint8_t)meshtastic_Config_LoRaConfig_ModemPreset_SHORT_FAST;
+            } else if (mp.rx_rssi > -114 && mp.rx_snr > -8.0f) {
+                rx_max_preset = (uint8_t)meshtastic_Config_LoRaConfig_ModemPreset_MEDIUM_FAST;
+            }
+            if (presetSpeedRank(rx_max_preset) < presetSpeedRank(selected_preset)) {
+                selected_preset = rx_max_preset;
+            }
+            const uint8_t home_preset = (uint8_t)config.lora.modem_preset;
+            const bool is_same_preset_clean_slot = (selected_preset == home_preset) && (target_slot != 0u) &&
+                                                   (target_slot != computeCurrentSlot1Based());
+            if (presetSpeedRank(selected_preset) < presetSpeedRank(home_preset) ||
+                (selected_preset == home_preset && !is_same_preset_clean_slot)) {
+                sendOtaBurstReply(kBurstReplyActionDecline, burst_id, home_preset, kBurstDeclineLowLink,
+                                  mp.from, mp.channel, true);
+                return;
+            }
+        }
+
+        burst_.burst_id = burst_id;
+        burst_.msg_id = msg_id;
+        burst_.total_pkts = total_pkts;
+        burst_.target_preset = selected_preset;
+        burst_.target_slot = target_slot;
+        burst_.dwell_sec = dwell_sec;
+        burst_.peer_node = mp.from;
+        burst_.channel = mp.channel;
+        burst_.is_direct = is_direct;
+        burst_.is_no_ack_cue = is_no_ack_cue;
+        burst_.hopped = false;
+        burst_.saw_tx_start = false;
+        burst_.rx_saw_data = false;
+        burst_.saved_lora = config.lora;
+        burst_.hard_deadline_ms = now_ms + ((uint32_t)dwell_sec * 1000UL) + 4000UL;
+
+        if (is_no_ack_cue) {
+            /* Small-group fire-and-go: hop immediately and wait up to 3.0s for seq=0 */
+            if (!applyBurstRamTuning(selected_preset, target_slot)) {
+                revertBurst(kFwBurstStatusRadioError, kBurstDeclineNone, true);
+                return;
+            }
+            burst_.phase = BURST_RX_ACTIVE;
+            burst_.phase_deadline_ms = now_ms + 3000UL;
+            sendBurstReadyEvent(burst_id, kFwBurstStatusRxActive, selected_preset,
+                                computeCurrentSlot1Based(), kBurstDeclineNone, 0u, -128);
+            setIntervalFromNow(60);
+        } else {
+            /* Negotiated 1:1 DM: reply ACK on home slot, then hop as soon as ACK TX finishes */
+            sendOtaBurstReply(kBurstReplyActionAck, burst_id, selected_preset, kBurstDeclineNone,
+                              mp.from, mp.channel, true);
+            burst_.phase = BURST_RX_WAIT_ACK_TX;
+            burst_.phase_deadline_ms = now_ms + 1600UL;
+            setIntervalFromNow(40);
+        }
+        return;
+    }
+
+    if (sub == kExtOtaBurstReply && body_len >= 6u) {
+        const uint8_t action = body[1];
+        const uint16_t burst_id = (uint16_t)(((uint16_t)body[2] << 8) | body[3]);
+        const uint8_t selected_preset = body[4];
+        const uint8_t decline_reason = body[5];
+
+        if (burst_.burst_id != burst_id || mp.from != burst_.peer_node) return;
+
+        if (action == kBurstReplyActionDecline && burst_.phase == BURST_TX_WAIT_ACK) {
+            LOG_INFO("PictoMesh: burst #%u declined by peer (reason=%u)", (unsigned)burst_id, (unsigned)decline_reason);
+            revertBurst(kFwBurstStatusDeclined, decline_reason, true);
+            return;
+        }
+        if (action == kBurstReplyActionAck && burst_.phase == BURST_TX_WAIT_ACK) {
+            if (selected_preset <= 9u &&
+                isPresetValidForCurrentRegion((meshtastic_Config_LoRaConfig_ModemPreset)selected_preset)) {
+                burst_.target_preset = selected_preset;
+            }
+            if (!applyBurstRamTuning(burst_.target_preset, burst_.target_slot)) {
+                revertBurst(kFwBurstStatusRadioError, kBurstDeclineNone, true);
+                return;
+            }
+            burst_.phase = BURST_TX_WAIT_PONG;
+            burst_.ping_sent = false;
+            burst_.ping_send_at_ms = now_ms + 120UL; /* Give receiver ~120ms to finish ACK TX & hop */
+            burst_.phase_deadline_ms = now_ms + 1100UL;
+            setIntervalFromNow(40);
+            return;
+        }
+        if (action == kBurstReplyActionPong && burst_.phase == BURST_TX_WAIT_PONG) {
+            burst_.phase = BURST_TX_ACTIVE;
+            burst_.phase_deadline_ms = now_ms + 3500UL;
+            const uint16_t pacing = burstPacingMsForPreset(burst_.target_preset);
+            sendBurstReadyEvent(burst_.burst_id, kFwBurstStatusReady, burst_.target_preset,
+                                computeCurrentSlot1Based(), kBurstDeclineNone, pacing, burst_.measured_rssi);
+            setIntervalFromNow(80);
+            return;
+        }
+    }
+}
+
 ProcessMessage PictoMeshModule::handleReceived(const meshtastic_MeshPacket &mp)
 {
     if (mp.which_payload_variant != meshtastic_MeshPacket_decoded_tag) {
@@ -1088,6 +1852,13 @@ ProcessMessage PictoMeshModule::handleReceived(const meshtastic_MeshPacket &mp)
             /* Consume local RPC so it never transmits over RF or echoes back as normal traffic */
             return ProcessMessage::STOP;
         }
+        /* Handle over-the-air Burst Hopping control frames (0x0D OFFER / 0x0E REPLY, hop_limit == 0) */
+        if (!is_local_origin && !mp.via_mqtt && len >= 13u &&
+            (myNum == 0u || mp.from != myNum) &&
+            (bytes[7] == kExtOtaBurstOffer || bytes[7] == kExtOtaBurstReply)) {
+            handleOtaBurstControl(mp, bytes + 7u, len - 7u);
+            return ProcessMessage::STOP; /* Handled autonomously in firmware; never clutter BLE feed */
+        }
         return ProcessMessage::CONTINUE;
     }
 
@@ -1097,6 +1868,15 @@ ProcessMessage PictoMeshModule::handleReceived(const meshtastic_MeshPacket &mp)
     }
 
     const uint32_t now_ms = millis();
+    /* Extend rolling burst idle watchdog whenever an active burst receives peer data */
+    if (burst_.phase == BURST_RX_ACTIVE && mp.from == burst_.peer_node) {
+        burst_.rx_saw_data = true;
+        const uint32_t idle_ms = (burst_.target_preset == meshtastic_Config_LoRaConfig_ModemPreset_SHORT_TURBO ||
+                                  burst_.target_preset == meshtastic_Config_LoRaConfig_ModemPreset_SHORT_FAST)
+                                     ? 2200UL
+                                     : 4500UL;
+        burst_.phase_deadline_ms = now_ms + idle_ms;
+    }
     const bool is_priv_ch = isPrivateEncryptedChannel(mp.channel);
 
     pm_ingest_result_t res = pm_reasm_ingest(

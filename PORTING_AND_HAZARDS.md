@@ -116,6 +116,21 @@ If a future Meshtastic release pushes `heltec-mesh-pocket-*-inkhud` close to the
 -D MESHTASTIC_EXCLUDE_CANNEDMESSAGES=1
 ```
 
+### Hazard 10 — Reboot-Free LoRa `reconfigure()` Pitfalls (Driver, Modules & External FEM Boards)
+Stock Meshtastic forces a ~5 s reboot (`AdminModule.cpp`, `requiresReboot = true`) on any `LoRaConfig` change. BlipHop's custom firmware supports live reboot-free switching for **same-region Preset / Slot / Hop Limit** changes (`QUICK_PRESET_COMMIT` / `TEMP_PRESET_SET` / future burst hopping), **but** porting or modifying this path must guard against four concrete hazards:
+1. **Upstream `SX126xInterface::reconfigure()` latent bugs (`v2.7.26`):**
+   * `bool SX126xInterface<T>::reconfigure()` (`src/mesh/SX126xInterface.cpp:258`) returns `RADIOLIB_ERR_NONE` (`0` = `false`!), uses hard `assert()`s on SPI errors, and **does not** re-apply RX sensitivity patches—proof upstream never exercises live reconfigure without rebooting.
+   * **Rule:** Always check RadioLib return codes without `assert()`, fall back to a clean `rebootAtMsec` if any register write fails or `GetStatus()` doesn't return to `RX`, and explicitly re-apply both `setRxBoostedGainMode(config.lora.sx126x_rx_boosted_gain)` and undocumented register **`0x8B5` bit 0** (cleared by Semtech's `CALIBRATE_ALL` / AGC reset, otherwise silently losing ~2–3 dB RX sensitivity).
+2. **Semtech Errata & Cross-Band Calibration:**
+   * Switching between `250 kHz` (`LongFast`) and `500 kHz` (`ShortTurbo`) must invoke RadioLib `setBandwidth()` so Semtech Errata §15.1 (`TxModulation` register `0x0889` bit 2) updates properly.
+   * Never cross major frequency bands (Region change) live without rebooting: `AirTime` duty-cycle tables, `myRegion->powerLimit`, `MQTT` root topics, and boot-cached module timers (`Position`, `Telemetry`, `NeighborInfo`) assume `myRegion` is immutable after boot.
+3. **Router Queue & In-Flight Timing Races:**
+   * Guard with `!isSending()` / `!isActivelyReceiving()` before touching SPI registers; isolate or flush `txQueue` / `ReliableRouter` pending retries on burst revert so `LongFast`-timed packets never spill onto a fast slot (or vice versa).
+4. **Board-Level RF Front-End Relevance When Porting Beyond MeshPocket Gen 1:**
+   * **External PA/LNA FEM boards (RELEVANT to BlipHop ports!):** MeshPocket Gen 1 uses a plain integrated `SX1262` (+22 dBm, internal PA), *but* popular Meshtastic boards enthusiasts flash (e.g., Station G2, Heltec V4 / PA variants, RAK4631-PA, T-Deck Plus / LNA boards) include external PA/LNA front-ends (`SX126X_RXEN`/`TXEN`, `LORA_PA_POWER`, board-specific TX power offsets). Always go through Meshtastic's board-aware power clamping (`SX126X_MAX_POWER` / board power-offset path) rather than calling raw `lora.setOutputPower(rawDbm)`, so live reconfiguration never overdrives an external PA!
+   * **TCXO boards (including MeshPocket Gen 1's DIO3 `1.8 V` TCXO):** Keep `reconfigure()` in warm standby (`setStandby()` / `STDBY_XOSC`), never cold `sleep()`, so TCXO warmup / PLL lock is preserved.
+   * **Dual-band `LR1121` boards (900 MHz ↔ 2.4 GHz):** Out of scope for same-region live switching; Region changes continue to trigger a clean reboot.
+
 ---
 
 ## 3. Rebase & Verification Checklist
