@@ -136,6 +136,7 @@ class PictoMeshModule : public SinglePortModule, private concurrency::OSThread
     void handleOtaBurstControl(const meshtastic_MeshPacket &mp, const uint8_t *body, size_t body_len);
     void sendLocalExtReply(uint16_t msg_id, const uint8_t *body, size_t body_len);
     void sendCapsReply(uint16_t req_msg_id);
+    void sendWallStatusReply(uint16_t req_msg_id);
     void sendPresetAck(uint16_t req_msg_id, uint8_t reply_to_sub, uint8_t status);
     void sendBurstReadyEvent(uint16_t burst_id, uint8_t status, uint8_t active_preset, uint8_t active_slot,
                              uint8_t decline_reason, uint16_t pacing_ms, int8_t measured_rssi);

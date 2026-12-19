@@ -47,6 +47,14 @@ class DoodleWallModule : public SinglePortModule, private concurrency::OSThread
     uint16_t storedCount() const { return fs_initialized_ ? wall_.index_count : 0u; }
     uint32_t usedBytes() const { return fs_initialized_ ? pm_wall_used_bytes(&wall_) : 0u; }
     uint32_t swapsServed() const { return fs_initialized_ ? wall_.total_swaps_served : 0u; }
+    uint32_t latestWallSeq() const {
+        if (!fs_initialized_ || wall_.index_count == 0u) return 0u;
+        return wall_.index[wall_.index_count - 1u].wall_seq;
+    }
+    bool     isHostEnabled();
+    void     setHostEnabled(bool enabled);
+    bool     hasBlipHopChannel() const;
+    bool     hasLegacyWallChannel() const;
     void     clearWall();
 
   protected:
@@ -55,7 +63,11 @@ class DoodleWallModule : public SinglePortModule, private concurrency::OSThread
 
   private:
     void     ensureInitialized();
-    bool     isWallChannelIndex(uint8_t ch_idx) const;
+    void     loadHostConfig();
+    bool     saveHostConfig();
+    bool     isBlipHopCarrierChannelIndex(uint8_t ch_idx) const;
+    bool     isLegacyWallChannelIndex(uint8_t ch_idx) const;
+    bool     handleExtQueryWallStatus(const meshtastic_MeshPacket &mp, const uint8_t *payload, size_t len);
     uint32_t interPacketDelayMs() const;
     bool     isAirspaceCongested() const;
 
@@ -71,9 +83,13 @@ class DoodleWallModule : public SinglePortModule, private concurrency::OSThread
     static pm_wall_entry_t   tx_entry_;
 
     bool     fs_initialized_ = false;
+    bool     host_cfg_loaded_ = false;
+    bool     host_enabled_ = false;
+    uint32_t last_query_reply_ms_ = 0u;
 
     /* Paced replay TX queue (zero malloc) */
     bool            tx_active_ = false;
+    bool            tx_is_overlay_ = false;
     uint8_t         tx_channel_ = 0u;
     uint16_t        tx_slots_[PM_WALL_MAX_REPLY_ENTRIES] = {};
     uint8_t         tx_slot_count_ = 0u;

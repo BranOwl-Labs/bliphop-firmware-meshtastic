@@ -18,6 +18,10 @@
 #include "mesh/mesh-pb-constants.h"
 #include "pm_wire.h"
 
+#if !defined(MESHTASTIC_EXCLUDE_BLIPHOP_WALL)
+#include "DoodleWallModule.h"
+#endif
+
 #ifdef MESHTASTIC_INCLUDE_INKHUD
 #include "graphics/niche/InkHUD/Applets/User/PictoMeshApplet.h"
 #include "graphics/niche/InkHUD/InkHUD.h"
@@ -50,7 +54,14 @@ constexpr uint8_t kExtBasemapAck        = 0x8Cu;
 constexpr uint8_t kExtBurstBegin        = 0x8Du;
 constexpr uint8_t kExtBurstReady        = 0x8Eu;
 constexpr uint8_t kExtBurstDone         = 0x8Fu;
+constexpr uint8_t kExtWallConfig        = 0x90u;
+constexpr uint8_t kExtWallStatus        = 0x91u;
 constexpr uint8_t kExtReplyWatchdog     = 0xFFu;
+
+constexpr uint8_t kWallActionQuery      = 0x00u;
+constexpr uint8_t kWallActionDisable    = 0x01u;
+constexpr uint8_t kWallActionEnable     = 0x02u;
+constexpr uint8_t kWallActionClear      = 0x03u;
 
 /* Over-the-air EXT_CONTROL burst sub-opcodes (hop_limit=0, want_ack=false) */
 constexpr uint8_t kExtOtaBurstOffer     = 0x0Du;
@@ -375,6 +386,36 @@ void PictoMeshModule::sendCapsReply(uint16_t req_msg_id)
     resp[7] = max_burst;
     resp[8] = computeCurrentSlot1Based();
     resp[9] = (uint8_t)config.lora.hop_limit;
+    sendLocalExtReply(req_msg_id, resp, sizeof(resp));
+    sendWallStatusReply(req_msg_id);
+}
+
+void PictoMeshModule::sendWallStatusReply(uint16_t req_msg_id)
+{
+    uint8_t flags = 0u;
+    uint16_t cached = 0u;
+    uint8_t max_pkts = 4u;
+    uint32_t latest_seq = 0u;
+#if !defined(MESHTASTIC_EXCLUDE_BLIPHOP_WALL)
+    if (DoodleWallModule *wall = DoodleWallModule::instance()) {
+        if (wall->isHostEnabled()) flags |= 0x01u;
+        if (wall->hasBlipHopChannel()) flags |= 0x02u;
+        if (wall->hasLegacyWallChannel()) flags |= 0x04u;
+        cached = wall->storedCount();
+        max_pkts = (uint8_t)PM_WALL_MAX_PKTS_PER_ENTRY;
+        latest_seq = wall->latestWallSeq();
+    }
+#endif
+    uint8_t resp[9];
+    resp[0] = kExtWallStatus;
+    resp[1] = flags;
+    resp[2] = (uint8_t)((cached >> 8) & 0xFFu);
+    resp[3] = (uint8_t)(cached & 0xFFu);
+    resp[4] = max_pkts;
+    resp[5] = (uint8_t)((latest_seq >> 24) & 0xFFu);
+    resp[6] = (uint8_t)((latest_seq >> 16) & 0xFFu);
+    resp[7] = (uint8_t)((latest_seq >> 8) & 0xFFu);
+    resp[8] = (uint8_t)(latest_seq & 0xFFu);
     sendLocalExtReply(req_msg_id, resp, sizeof(resp));
 }
 
@@ -830,6 +871,23 @@ void PictoMeshModule::handleLocalExtControl(uint16_t req_msg_id, const uint8_t *
 
     if (sub == kExtCapsQuery) {
         sendCapsReply(req_msg_id);
+        return;
+    }
+
+    if (sub == kExtWallConfig) {
+#if !defined(MESHTASTIC_EXCLUDE_BLIPHOP_WALL)
+        if (DoodleWallModule *wall = DoodleWallModule::instance()) {
+            const uint8_t action = (body_len >= 2u) ? body[1] : kWallActionQuery;
+            if (action == kWallActionDisable) {
+                wall->setHostEnabled(false);
+            } else if (action == kWallActionEnable) {
+                wall->setHostEnabled(true);
+            } else if (action == kWallActionClear) {
+                wall->clearWall();
+            }
+        }
+#endif
+        sendWallStatusReply(req_msg_id);
         return;
     }
 

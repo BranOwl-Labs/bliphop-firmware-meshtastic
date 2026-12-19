@@ -25,8 +25,40 @@ namespace {
 constexpr uint32_t kInitialReplyDelayMs = 3500u;  /* Let visitor's own LoRa TX/rebroadcast settle */
 constexpr uint32_t kInterDoodleGapMs    = 1500u;  /* Extra pause between separate doodles in a burst */
 constexpr uint32_t kMaxTxQueueAgeMs     = 45000u; /* Abort stale reply burst if channel stays jammed */
+constexpr uint32_t kQueryReplyCooldownMs = 1500u; /* Rate-limit EXT_QUERY(WALL_STATUS) replies */
 constexpr float    kMaxAirUtilTxPct     = 20.0f;
 constexpr float    kMaxChannelUtilPct   = 35.0f;
+
+constexpr const char *kWallCfgPath      = "/prefs/pm_wall_cfg.bin";
+constexpr uint16_t kWallPublicRoomId16  = 0x4DD5u; /* SHA-256("bliphop-public-topic-v1:doodle-wall")[0..1] */
+constexpr uint8_t  kPktTypeExtControl   = 6u;
+constexpr uint8_t  kPktTypeOverlayRoom  = 7u;
+constexpr uint8_t  kExtSubQuery         = 0x0Bu;
+constexpr uint8_t  kExtSubQueryResp     = 0x0Cu;
+constexpr uint16_t kQueryMaskLinkStats  = 0x0001u;
+constexpr uint16_t kQueryMaskWallStatus = 0x0008u;
+constexpr uint8_t  kQueryTlvLinkStats   = 0x02u;
+constexpr uint8_t  kQueryTlvWallStatus  = 0x05u;
+constexpr uint8_t  kQueryTlvTargetNode  = 0x06u;
+
+/* Deterministic 16-byte shared "BlipHop" carrier PSK: SHA-256("bliphop-lora-carrier-v1")[0..15] */
+constexpr uint8_t kBlipHopCarrierPsk16[16] = {
+    0x2Eu, 0x1Au, 0x51u, 0x6Eu, 0xDDu, 0x79u, 0x92u, 0x97u,
+    0x81u, 0x34u, 0xDBu, 0x10u, 0x79u, 0xC2u, 0xEDu, 0xC9u,
+};
+
+static bool equalsIgnoreCaseAscii(const char *a, const char *b)
+{
+    if (!a || !b) return false;
+    while (*a && *b) {
+        char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a - 'A' + 'a') : *a;
+        char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b - 'A' + 'a') : *b;
+        if (ca != cb) return false;
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
 } // namespace
 
 DoodleWallModule::DoodleWallModule()
@@ -133,6 +165,7 @@ bool DoodleWallModule::fsSegClear(void *ctx, uint8_t seg_id)
 
 void DoodleWallModule::ensureInitialized()
 {
+    loadHostConfig();
     if (fs_initialized_) return;
     pm_wall_storage_t io;
     io.ctx        = this;
@@ -142,10 +175,72 @@ void DoodleWallModule::ensureInitialized()
     io.seg_clear  = fsSegClear;
     pm_wall_init(&wall_, &io, BLIPHOP_WALL_FLASH_BYTES);
     fs_initialized_ = true;
-    LOG_INFO("BlipHopWall: ready (%u doodles cached, %lu/%lu B flash)",
+    LOG_INFO("BlipHopWall: ready (host=%d, %u doodles cached, %lu/%lu B flash)",
+             (int)host_enabled_,
              (unsigned)wall_.index_count,
              (unsigned long)pm_wall_used_bytes(&wall_),
              (unsigned long)BLIPHOP_WALL_FLASH_BYTES);
+}
+
+void DoodleWallModule::loadHostConfig()
+{
+    if (host_cfg_loaded_) return;
+#if defined(BLIPHOP_WALL_HOST_DEFAULT) && (BLIPHOP_WALL_HOST_DEFAULT != 0)
+    host_enabled_ = true;
+#else
+    host_enabled_ = false;
+#endif
+#ifdef FSCom
+    concurrency::LockGuard g(spiLock);
+    if (FSCom.exists(kWallCfgPath)) {
+        File f = FSCom.open(kWallCfgPath, FILE_O_READ);
+        if (f) {
+            uint8_t buf[4] = {};
+            if (f.read(buf, sizeof(buf)) == sizeof(buf) && buf[0] == 'W' && buf[1] == 'C' && buf[2] == 1u) {
+                host_enabled_ = (buf[3] & 0x01u) != 0u;
+            }
+            f.close();
+        }
+    }
+#endif
+    host_cfg_loaded_ = true;
+}
+
+bool DoodleWallModule::saveHostConfig()
+{
+#ifdef FSCom
+    concurrency::LockGuard g(spiLock);
+    if (FSCom.exists(kWallCfgPath)) {
+        FSCom.remove(kWallCfgPath);
+    }
+#if defined(ARCH_NRF52) || defined(ARCH_STM32WL)
+    File f = FSCom.open(kWallCfgPath, FILE_O_WRITE);
+#else
+    File f = FSCom.open(kWallCfgPath, FILE_O_WRITE, true);
+#endif
+    if (!f) return false;
+    uint8_t buf[4] = { 'W', 'C', 1u, host_enabled_ ? 1u : 0u };
+    size_t wrote = (size_t)f.write(buf, sizeof(buf));
+    f.flush();
+    f.close();
+    return wrote == sizeof(buf);
+#else
+    return true;
+#endif
+}
+
+bool DoodleWallModule::isHostEnabled()
+{
+    loadHostConfig();
+    return host_enabled_;
+}
+
+void DoodleWallModule::setHostEnabled(bool enabled)
+{
+    ensureInitialized();
+    host_enabled_ = enabled;
+    saveHostConfig();
+    LOG_INFO("BlipHopWall: host mode %s", host_enabled_ ? "ENABLED" : "DISABLED");
 }
 
 void DoodleWallModule::clearWall()
@@ -157,11 +252,146 @@ void DoodleWallModule::clearWall()
     LOG_INFO("BlipHopWall: cleared cache");
 }
 
-bool DoodleWallModule::isWallChannelIndex(uint8_t ch_idx) const
+bool DoodleWallModule::isBlipHopCarrierChannelIndex(uint8_t ch_idx) const
+{
+    const meshtastic_Channel &ch = channels.getByIndex(ch_idx);
+    if (ch.role == meshtastic_Channel_Role_DISABLED) return false;
+    if (!equalsIgnoreCaseAscii(ch.settings.name, "BlipHop")) return false;
+    if (ch.settings.psk.size != sizeof(kBlipHopCarrierPsk16)) return false;
+    return memcmp(ch.settings.psk.bytes, kBlipHopCarrierPsk16, sizeof(kBlipHopCarrierPsk16)) == 0;
+}
+
+bool DoodleWallModule::isLegacyWallChannelIndex(uint8_t ch_idx) const
 {
     const meshtastic_Channel &ch = channels.getByIndex(ch_idx);
     if (ch.role == meshtastic_Channel_Role_DISABLED) return false;
     return pm_wall_is_wall_channel_name(ch.settings.name);
+}
+
+bool DoodleWallModule::hasBlipHopChannel() const
+{
+    for (uint8_t i = 0u; i < MAX_NUM_CHANNELS; i++) {
+        if (isBlipHopCarrierChannelIndex(i)) return true;
+    }
+    return false;
+}
+
+bool DoodleWallModule::hasLegacyWallChannel() const
+{
+    for (uint8_t i = 0u; i < MAX_NUM_CHANNELS; i++) {
+        if (isLegacyWallChannelIndex(i)) return true;
+    }
+    return false;
+}
+
+bool DoodleWallModule::handleExtQueryWallStatus(const meshtastic_MeshPacket &mp, const uint8_t *payload, size_t len)
+{
+    /* PM header (7 B) + sub (1 B) + queryId (2 B) + wantMask (2 B) = 12 B min */
+    if (len < 12u) return false;
+    const uint8_t b2 = payload[2];
+    const uint8_t ver = (uint8_t)((b2 >> 6) & 0x03u);
+    const uint8_t pkt_type = (uint8_t)((b2 >> 3) & 0x07u);
+    const bool has_orig = (b2 & 0x04u) != 0u;
+    const uint8_t seq = payload[5];
+    const uint8_t total = payload[6];
+    if (ver != 1u || pkt_type != kPktTypeExtControl || has_orig || seq != 0u || total != 1u) return false;
+    if (payload[7] != kExtSubQuery) return false;
+
+    const uint16_t query_id = (uint16_t)(((uint16_t)payload[8] << 8) | payload[9]);
+    const uint16_t want_mask = (uint16_t)(((uint16_t)payload[10] << 8) | payload[11]);
+    if ((want_mask & kQueryMaskWallStatus) == 0u) return false;
+
+    const NodeNum myNum = nodeDB ? nodeDB->getNodeNum() : 0u;
+    size_t pos = 12u;
+    while (pos + 2u <= len) {
+        const uint8_t tag = payload[pos];
+        const uint8_t tlen = payload[pos + 1u];
+        pos += 2u;
+        if (pos + tlen > len) return false;
+        if (tag == kQueryTlvTargetNode && tlen == 4u) {
+            const uint32_t target = ((uint32_t)payload[pos] << 24) |
+                                    ((uint32_t)payload[pos + 1u] << 16) |
+                                    ((uint32_t)payload[pos + 2u] << 8) |
+                                    (uint32_t)payload[pos + 3u];
+            if (target != 0u && target != (uint32_t)myNum) {
+                return true; /* Query targeted a different node */
+            }
+        }
+        pos += tlen;
+    }
+
+    const uint32_t now_ms = millis();
+    if (!config.lora.tx_enabled || isAirspaceCongested()) return true;
+    if (last_query_reply_ms_ != 0u && (now_ms - last_query_reply_ms_) < kQueryReplyCooldownMs) return true;
+    last_query_reply_ms_ = now_ms;
+
+    ensureInitialized();
+
+    const bool want_link = (want_mask & kQueryMaskLinkStats) != 0u;
+    const uint16_t granted = (uint16_t)(kQueryMaskWallStatus | (want_link ? kQueryMaskLinkStats : 0u));
+    const uint16_t cached = wall_.index_count;
+    const uint32_t latest_seq = latestWallSeq();
+
+    uint8_t out[40];
+    size_t out_len = 0u;
+    out[out_len++] = 0x50u; /* 'P' */
+    out[out_len++] = 0x4Du; /* 'M' */
+    out[out_len++] = (uint8_t)((1u << 6) | (kPktTypeExtControl << 3) | 0x02u); /* isDirect=1 */
+    const uint16_t resp_msg_id = (query_id != 0u) ? query_id : 1u;
+    out[out_len++] = (uint8_t)((resp_msg_id >> 8) & 0xFFu);
+    out[out_len++] = (uint8_t)(resp_msg_id & 0xFFu);
+    out[out_len++] = 0u; /* seq */
+    out[out_len++] = 1u; /* total */
+    out[out_len++] = kExtSubQueryResp;
+    out[out_len++] = (uint8_t)((query_id >> 8) & 0xFFu);
+    out[out_len++] = (uint8_t)(query_id & 0xFFu);
+    out[out_len++] = (uint8_t)((granted >> 8) & 0xFFu);
+    out[out_len++] = (uint8_t)(granted & 0xFFu);
+
+    if (want_link) {
+        int snr_q4 = (int)(mp.rx_snr * 4.0f);
+        if (snr_q4 < -127) snr_q4 = -127;
+        if (snr_q4 > 127) snr_q4 = 127;
+        int rssi_b = (mp.rx_rssi < -128) ? -128 : (mp.rx_rssi > -1 ? 0 : mp.rx_rssi);
+        uint8_t hops = 255u;
+        if (mp.hop_start >= mp.hop_limit && mp.hop_start > 0u) {
+            hops = (uint8_t)(mp.hop_start - mp.hop_limit);
+        }
+        out[out_len++] = kQueryTlvLinkStats;
+        out[out_len++] = 5u;
+        out[out_len++] = 1u; /* QUERY_TRANSPORT_MESHTASTIC_LORA */
+        out[out_len++] = (uint8_t)((int8_t)snr_q4);
+        out[out_len++] = (uint8_t)((int8_t)rssi_b);
+        out[out_len++] = hops;
+        out[out_len++] = (uint8_t)config.lora.modem_preset;
+    }
+
+    out[out_len++] = kQueryTlvWallStatus;
+    out[out_len++] = 7u;
+    out[out_len++] = (uint8_t)((cached >> 8) & 0xFFu);
+    out[out_len++] = (uint8_t)(cached & 0xFFu);
+    out[out_len++] = (uint8_t)PM_WALL_MAX_PKTS_PER_ENTRY;
+    out[out_len++] = (uint8_t)((latest_seq >> 24) & 0xFFu);
+    out[out_len++] = (uint8_t)((latest_seq >> 16) & 0xFFu);
+    out[out_len++] = (uint8_t)((latest_seq >> 8) & 0xFFu);
+    out[out_len++] = (uint8_t)(latest_seq & 0xFFu);
+
+    if (service) {
+        meshtastic_MeshPacket *p = allocDataPacket();
+        if (p) {
+            p->to        = NODENUM_BROADCAST;
+            p->channel   = mp.channel;
+            p->hop_limit = 0;
+            p->want_ack  = false;
+            p->decoded.portnum      = meshtastic_PortNum_PRIVATE_APP;
+            p->decoded.payload.size = (pb_size_t)out_len;
+            memcpy(p->decoded.payload.bytes, out, out_len);
+            service->sendToMesh(p, RX_SRC_LOCAL);
+            LOG_INFO("BlipHopWall: answered EXT_QUERY(id=%u) from !%08lx (cached=%u, ch=%u)",
+                     (unsigned)query_id, (unsigned long)mp.from, (unsigned)cached, (unsigned)mp.channel);
+        }
+    }
+    return true;
 }
 
 uint32_t DoodleWallModule::interPacketDelayMs() const
@@ -190,22 +420,74 @@ bool DoodleWallModule::isAirspaceCongested() const
 
 ProcessMessage DoodleWallModule::handleReceived(const meshtastic_MeshPacket &mp)
 {
-    /* Strictly passive broadcast listener on BlipHopWall channel:
+    /* Strictly passive listener on BlipHop (when host_enabled_) or legacy BlipHopWall channel:
      *   - Ignore local/self packets (never reply to ourselves)
-     *   - Ignore unicast DMs (public broadcast channel guestbook only)
+     *   - Ignore unicast DMs (public guestbook only, except EXT_QUERY_WALL_STATUS on BlipHop/BlipHopWall)
      *   - Ignore non-wall channels
      * Always returns ProcessMessage::CONTINUE so normal routing, phone BLE, and InkHUD work normally. */
     if (!nodeDB) return ProcessMessage::CONTINUE;
     const NodeNum myNum = nodeDB->getNodeNum();
     if (mp.from == 0 || mp.from == myNum) return ProcessMessage::CONTINUE;
-    if (!isBroadcast(mp.to)) return ProcessMessage::CONTINUE;
     if (mp.which_payload_variant != meshtastic_MeshPacket_decoded_tag) return ProcessMessage::CONTINUE;
-    if (!isWallChannelIndex(mp.channel)) return ProcessMessage::CONTINUE;
+
+    const bool is_bliphop_ch = isBlipHopCarrierChannelIndex(mp.channel);
+    const bool is_legacy_ch  = !is_bliphop_ch && isLegacyWallChannelIndex(mp.channel);
+    if (!is_bliphop_ch && !is_legacy_ch) return ProcessMessage::CONTINUE;
+    if (is_bliphop_ch && !isHostEnabled()) return ProcessMessage::CONTINUE;
 
     const uint8_t *payload = mp.decoded.payload.bytes;
     const size_t   len     = mp.decoded.payload.size;
     if (len < 7u || payload[0] != 0x50u || payload[1] != 0x4Du) {
         return ProcessMessage::CONTINUE;
+    }
+
+    /* 1. Handle EXT_QUERY(WALL_STATUS) verification pings (hop_limit=0 reply on same channel) */
+    if ((isBroadcast(mp.to) || mp.to == myNum) && handleExtQueryWallStatus(mp, payload, len)) {
+        return ProcessMessage::CONTINUE;
+    }
+
+    /* 2. Guestbook doodle ingest requires broadcast */
+    if (!isBroadcast(mp.to)) return ProcessMessage::CONTINUE;
+
+    const uint8_t *ingest_ptr = payload;
+    size_t         ingest_len = len;
+    uint8_t        unwrapped_buf[PM_WALL_MAX_PKT_BYTES];
+
+    if (is_bliphop_ch) {
+        /* v2 unified single-channel mode: strictly accept PKT_OVERLAY_ROOM Mode 0 (Public)
+         * with hasOrig == 0, roomId16 == 0x4DD5 ("doodle-wall"), and innerPktType == CANVAS_DATA (0).
+         * All private encrypted BlipHop Groups (Mode 1/2) and other rooms are ignored. */
+        if (len < 10u) return ProcessMessage::CONTINUE;
+        const uint8_t b2 = payload[2];
+        const uint8_t ver = (uint8_t)((b2 >> 6) & 0x03u);
+        const uint8_t pkt_type = (uint8_t)((b2 >> 3) & 0x07u);
+        const bool has_orig = (b2 & 0x04u) != 0u;
+        const uint8_t mode = (uint8_t)(b2 & 0x03u);
+        if (ver != 1u || pkt_type != kPktTypeOverlayRoom || has_orig || mode != 0u) {
+            return ProcessMessage::CONTINUE;
+        }
+        const uint16_t room_id = (uint16_t)(((uint16_t)payload[7] << 8) | payload[8]);
+        if (room_id != kWallPublicRoomId16) return ProcessMessage::CONTINUE;
+        const uint8_t inner_flags = payload[9];
+        if ((inner_flags & 0xF0u) != 0u) return ProcessMessage::CONTINUE;
+        const uint8_t inner_pkt_type = (uint8_t)((inner_flags >> 1) & 0x07u);
+        const bool inner_deflated = (inner_flags & 0x01u) != 0u;
+        if (inner_pkt_type != 0u) return ProcessMessage::CONTINUE;
+
+        const size_t body_len = len - 10u;
+        if (7u + body_len > sizeof(unwrapped_buf)) return ProcessMessage::CONTINUE;
+        unwrapped_buf[0] = 0x50u;
+        unwrapped_buf[1] = 0x4Du;
+        unwrapped_buf[2] = (uint8_t)((1u << 6) | (inner_deflated ? 0x01u : 0x00u));
+        unwrapped_buf[3] = payload[3]; /* msgId hi */
+        unwrapped_buf[4] = payload[4]; /* msgId lo */
+        unwrapped_buf[5] = payload[5]; /* seq */
+        unwrapped_buf[6] = payload[6]; /* total */
+        if (body_len > 0u) {
+            memcpy(unwrapped_buf + 7u, payload + 10u, body_len);
+        }
+        ingest_ptr = unwrapped_buf;
+        ingest_len = 7u + body_len;
     }
 
     ensureInitialized();
@@ -217,17 +499,18 @@ ProcessMessage DoodleWallModule::handleReceived(const meshtastic_MeshPacket &mp)
     pm_wall_ingest_status_t st = pm_wall_ingest_packet(
         &wall_,
         (uint32_t)mp.from,
-        payload,
-        len,
+        ingest_ptr,
+        ingest_len,
         now_ms,
         epoch_sec,
         &should_reply);
 
     if (st == PM_WALL_INGEST_COMMITTED) {
-        LOG_INFO("BlipHopWall: stored doodle from !%08lx (total=%u, used=%lu B)",
+        LOG_INFO("BlipHopWall: stored doodle from !%08lx (total=%u, used=%lu B, overlay=%d)",
                  (unsigned long)mp.from,
                  (unsigned)wall_.index_count,
-                 (unsigned long)pm_wall_used_bytes(&wall_));
+                 (unsigned long)pm_wall_used_bytes(&wall_),
+                 (int)is_bliphop_ch);
     } else if (st == PM_WALL_INGEST_RATE_LIMITED) {
         LOG_INFO("BlipHopWall: rate-limited duplicate author !%08lx", (unsigned long)mp.from);
     }
@@ -236,6 +519,7 @@ ProcessMessage DoodleWallModule::handleReceived(const meshtastic_MeshPacket &mp)
         size_t n = pm_wall_select_replies(&wall_, (uint32_t)mp.from, now_ms, tx_slots_, PM_WALL_DEFAULT_REPLY_COUNT);
         if (n > 0u) {
             tx_active_       = true;
+            tx_is_overlay_   = is_bliphop_ch;
             tx_channel_      = mp.channel;
             tx_slot_count_   = (uint8_t)n;
             tx_slot_cursor_  = 0u;
@@ -243,8 +527,8 @@ ProcessMessage DoodleWallModule::handleReceived(const meshtastic_MeshPacket &mp)
             tx_pkt_cursor_   = 0u;
             tx_started_ms_   = now_ms;
             tx_next_ms_      = now_ms + kInitialReplyDelayMs;
-            LOG_INFO("BlipHopWall: queued %u cached doodle(s) in reply to !%08lx on ch=%u",
-                     (unsigned)n, (unsigned long)mp.from, (unsigned)mp.channel);
+            LOG_INFO("BlipHopWall: queued %u cached doodle(s) in reply to !%08lx on ch=%u (overlay=%d)",
+                     (unsigned)n, (unsigned long)mp.from, (unsigned)mp.channel, (int)tx_is_overlay_);
             setIntervalFromNow(500);
         }
     }
@@ -313,22 +597,47 @@ int32_t DoodleWallModule::runOnce()
             replay,
             sizeof(replay));
 
-        if (rlen > 0u && rlen <= sizeof(meshtastic_Data_payload_t::bytes)) {
-            meshtastic_MeshPacket *p = allocDataPacket();
-            if (p) {
-                p->to        = NODENUM_BROADCAST;
-                p->channel   = tx_channel_;
-                p->hop_limit = 0;
-                p->want_ack  = false;
-                p->decoded.portnum      = meshtastic_PortNum_PRIVATE_APP;
-                p->decoded.payload.size = (pb_size_t)rlen;
-                memcpy(p->decoded.payload.bytes, replay, rlen);
-                service->sendToMesh(p, RX_SRC_LOCAL);
-                LOG_INFO("BlipHopWall: sent seq=%lu pkt %u/%u (%u B) hop=0",
-                         (unsigned long)tx_entry_.wall_seq,
-                         (unsigned)(tx_pkt_cursor_ + 1u),
-                         (unsigned)tx_entry_.pkt_count,
-                         (unsigned)rlen);
+        if (rlen > 0u) {
+            const uint8_t *wire_ptr = replay;
+            size_t         wire_len = rlen;
+            uint8_t        overlay_replay[PM_WALL_MAX_REPLAY_PKT_BYTES + 3u];
+
+            if (tx_is_overlay_ && rlen >= 11u && (rlen + 3u) <= sizeof(overlay_replay)) {
+                /* Wrap replay into PKT_OVERLAY_ROOM Mode 0 (Public) with hasOrig=1, origSender=myNum, roomId=0x4DD5 */
+                const bool inner_deflated = (replay[2] & 0x01u) != 0u;
+                overlay_replay[0] = 0x50u;
+                overlay_replay[1] = 0x4Du;
+                overlay_replay[2] = (uint8_t)((1u << 6) | (kPktTypeOverlayRoom << 3) | 0x04u); /* hasOrig=1, mode=0 */
+                memcpy(overlay_replay + 3u, replay + 3u, 8u); /* msgId(2) + seq + total + origSender(4) */
+                overlay_replay[11] = (uint8_t)((kWallPublicRoomId16 >> 8) & 0xFFu);
+                overlay_replay[12] = (uint8_t)(kWallPublicRoomId16 & 0xFFu);
+                overlay_replay[13] = inner_deflated ? 0x01u : 0x00u; /* innerPktType=0 (CANVAS_DATA) */
+                const size_t body_len = rlen - 11u;
+                if (body_len > 0u) {
+                    memcpy(overlay_replay + 14u, replay + 11u, body_len);
+                }
+                wire_ptr = overlay_replay;
+                wire_len = 14u + body_len;
+            }
+
+            if (wire_len <= sizeof(meshtastic_Data_payload_t::bytes)) {
+                meshtastic_MeshPacket *p = allocDataPacket();
+                if (p) {
+                    p->to        = NODENUM_BROADCAST;
+                    p->channel   = tx_channel_;
+                    p->hop_limit = 0;
+                    p->want_ack  = false;
+                    p->decoded.portnum      = meshtastic_PortNum_PRIVATE_APP;
+                    p->decoded.payload.size = (pb_size_t)wire_len;
+                    memcpy(p->decoded.payload.bytes, wire_ptr, wire_len);
+                    service->sendToMesh(p, RX_SRC_LOCAL);
+                    LOG_INFO("BlipHopWall: sent seq=%lu pkt %u/%u (%u B) hop=0 overlay=%d",
+                             (unsigned long)tx_entry_.wall_seq,
+                             (unsigned)(tx_pkt_cursor_ + 1u),
+                             (unsigned)tx_entry_.pkt_count,
+                             (unsigned)wire_len,
+                             (int)tx_is_overlay_);
+                }
             }
         }
     }
