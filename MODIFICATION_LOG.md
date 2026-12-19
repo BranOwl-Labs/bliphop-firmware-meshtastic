@@ -21,14 +21,16 @@ Files fall into three buckets:
 | 1 | `src/platform/nrf52/NRF52Bluetooth.cpp` | Stock bug fix | **Upstream-only patch** | All `nRF52840` (MeshPocket, T1000-E) | `+68 / -4` |
 | 2 | `src/Power.cpp` | Stock bug fix | **Upstream-only patch** | All boards | `+4 / -0` |
 | 3 | `src/modules/Modules.cpp` | Core wiring | **Upstream-only patch** | All boards (`#ifdef` gated) | `+12 / -0` |
-| 4 | `src/mesh/Router.cpp` | Core wiring | **Upstream-only patch** | MeshPocket (`#ifdef USE_PICTOMESH`) | `+11 / -0` |
-| 5 | `variants/nrf52840/heltec_mesh_pocket/platformio.ini` | Core wiring | **Upstream-only patch** | MeshPocket 5000 & 10000 | `+2 / -0` |
-| 6 | `variants/nrf52840/heltec_mesh_pocket/nicheGraphics.h` | Core wiring | **Upstream-only patch** | MeshPocket InkHUD | `+6 / -0` |
-| 7 | `userPrefs.jsonc` | Branding | **Overlay-mirrored** (`userPrefs.pictomesh.json`) | MeshPocket (merged by script) | `+5 / -5` |
-| 8 | `src/graphics/niche/InkHUD/Applets/Bases/Map/MapApplet.{h,cpp}` | InkHUD upgrade | **Overlay-mirrored** | MeshPocket InkHUD | `+693 / -487` |
-| 9 | `src/graphics/niche/InkHUD/Applets/User/Positions/PositionsApplet.{h,cpp}` | InkHUD power/UX | **Overlay-mirrored** | MeshPocket InkHUD | `+11 / -2` |
-| 10 | `src/graphics/niche/InkHUD/Applets/System/BatteryIcon/BatteryIconApplet.{h,cpp}` | InkHUD power/UX | **Overlay-mirrored** | MeshPocket InkHUD | `+33 / -2` |
-| 11 | `src/graphics/niche/InkHUD/Applets/System/Logo/LogoApplet.cpp` | Branding | **Overlay-mirrored** | MeshPocket InkHUD | `+42 / -16` |
+| 4 | `src/mesh/Router.cpp` | Core wiring | **Upstream-only patch** | MeshPocket (`#ifdef USE_PICTOMESH`) | `+17 / -0` |
+| 5 | `src/mesh/RadioLibInterface.{h,cpp}` | Burst hop helper | **Upstream-only patch** | MeshPocket (`#ifdef USE_PICTOMESH`) | `+21 / -0` |
+| 6 | `src/mesh/SX126xInterface.cpp` | Burst hop guard & `0x8B5` | **Upstream-only patch** | SX126x boards (`#ifdef USE_PICTOMESH`) | `+13 / -1` |
+| 7 | `variants/nrf52840/heltec_mesh_pocket/platformio.ini` | Core wiring | **Upstream-only patch** | MeshPocket 5000 & 10000 | `+2 / -0` |
+| 8 | `variants/nrf52840/heltec_mesh_pocket/nicheGraphics.h` | Core wiring | **Upstream-only patch** | MeshPocket InkHUD | `+6 / -0` |
+| 9 | `userPrefs.jsonc` | Branding | **Overlay-mirrored** (`userPrefs.pictomesh.json`) | MeshPocket (merged by script) | `+5 / -5` |
+| 10 | `src/graphics/niche/InkHUD/Applets/Bases/Map/MapApplet.{h,cpp}` | InkHUD upgrade | **Overlay-mirrored** | MeshPocket InkHUD | `+693 / -487` |
+| 11 | `src/graphics/niche/InkHUD/Applets/User/Positions/PositionsApplet.{h,cpp}` | InkHUD power/UX | **Overlay-mirrored** | MeshPocket InkHUD | `+11 / -2` |
+| 12 | `src/graphics/niche/InkHUD/Applets/System/BatteryIcon/BatteryIconApplet.{h,cpp}` | InkHUD power/UX | **Overlay-mirrored** | MeshPocket InkHUD | `+33 / -2` |
+| 13 | `src/graphics/niche/InkHUD/Applets/System/Logo/LogoApplet.cpp` | Branding | **Overlay-mirrored** | MeshPocket InkHUD | `+42 / -16` |
 
 *(Count totals `14` stock files when `.h` and `.cpp` pairs are counted individually.)*
 
@@ -129,6 +131,10 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
 
 ## 3. Chronological Changelog
 
+### 2026-12-17 — Proposal A RAM-Only Burst Hopping (`FW_CAP_BURST_HOP = 0x80`)
+- **`PictoMeshModule.{h,cpp}`:** Added autonomous RAM-only burst-hopping state machine (`0x0D`/`0x0E` OTA `OFFER/PING/DONE`/`ACK/DECLINE/PONG`, `0x80`/`0x8D`/`0x8E`/`0x8F` local RPCs), ~2 ms/slot pre-offer instant RSSI sniff across clean candidates, PKI/private-channel auth gate, ignored-peer check, `>= 5 s` cooldown & `<= 30%` 60 s duty cap, glare tie-breaker, rolling idle + hard watchdogs, and zero flash writes.
+- **`Router.cpp`, `RadioLibInterface.{h,cpp}`, `SX126xInterface.cpp`:** Added `allowOutboundTxDuringBurst()` TX suppression + `hop_limit = 0` / `want_ack = false` enforcement, `sampleInstantRssi()`, `flushPendingTxQueue()` on burst revert, `resetAGC()` inhibit during active bursts, and `0x8B5` RX-boost re-apply in `SX126xInterface::reconfigure()`. Verified clean build on `heltec-mesh-pocket-5000-inkhud` (`RAM 53.2%`, `Flash 85.2%`).
+
 ### 2026-12-15 — Airspace Survey Self-Loopback Filter Fix
 - **`PictoMeshModule.cpp` (`recordAirspacePacket`):** Added `p->from == 0u` check alongside `p->from == nodeDB->getNodeNum()` so phone→radio local loopback RPCs (`FW_SURVEY_QUERY`, `FW_CAPS_QUERY`, `FW_BASEMAP_*`, local `AdminMessage`) delivered via `Router::sendLocal()` → `fromRadioQueue` are no longer falsely counted as incoming BlipHop LoRa packets.
 
@@ -166,12 +172,15 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
 
 When rebasing `firmware/.meshtastic-upstream` onto a newer Meshtastic tag:
 
-1. Save a patch of the 6 upstream-only files before checking out the new tag:
+1. Save a patch of the 9 upstream-only files before checking out the new tag:
    ```powershell
    git -C firmware\.meshtastic-upstream diff -- `
      src/Power.cpp `
      src/platform/nrf52/NRF52Bluetooth.cpp `
      src/mesh/Router.cpp `
+     src/mesh/RadioLibInterface.h `
+     src/mesh/RadioLibInterface.cpp `
+     src/mesh/SX126xInterface.cpp `
      src/modules/Modules.cpp `
      variants/nrf52840/heltec_mesh_pocket/nicheGraphics.h `
      variants/nrf52840/heltec_mesh_pocket/platformio.ini > upstream-hooks.patch
