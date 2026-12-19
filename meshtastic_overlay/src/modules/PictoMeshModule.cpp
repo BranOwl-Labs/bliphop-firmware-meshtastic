@@ -400,7 +400,6 @@ void PictoMeshModule::sendWallStatusReply(uint16_t req_msg_id)
     if (DoodleWallModule *wall = DoodleWallModule::instance()) {
         if (wall->isHostEnabled()) flags |= 0x01u;
         if (wall->hasBlipHopChannel()) flags |= 0x02u;
-        if (wall->hasLegacyWallChannel()) flags |= 0x04u;
         if (wall->wasAutoDisabledMoved()) flags |= 0x08u;
         cached = wall->storedCount();
         max_pkts = (uint8_t)PM_WALL_MAX_PKTS_PER_ENTRY;

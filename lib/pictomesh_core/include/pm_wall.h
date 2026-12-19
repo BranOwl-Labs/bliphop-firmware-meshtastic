@@ -31,6 +31,7 @@ extern "C" {
 #define PM_WALL_MAX_REPLY_ENTRIES   3u
 #define PM_WALL_DEFAULT_REPLY_COUNT 2u
 #define PM_WALL_DEFAULT_COOLDOWN_MS 90000u /* 90 seconds per-sender swap cooldown */
+#define PM_WALL_DEFAULT_MIN_REPLY_AGE_MS (10u * 60u * 1000u) /* 10 min time-capsule delay before replaying to new visitors */
 #define PM_WALL_MAX_SAME_AUTHOR_RECENT 4u  /* Max 1 post per author in newest 4 slots */
 
 #define PM_WALL_RECORD_MAGIC_0      0x44u  /* 'D' */
@@ -70,15 +71,17 @@ typedef struct {
     uint8_t  pkts[PM_WALL_MAX_PKTS_PER_ENTRY][PM_WALL_MAX_PKT_BYTES];
 } pm_wall_entry_t;
 
-/** Compact RAM index entry pointing into a flash segment (20 B). */
+/** Compact RAM index entry pointing into a flash segment (28 B). */
 typedef struct {
     uint32_t wall_seq;
     uint32_t orig_sender;
     uint32_t rx_epoch_sec; /* F6: Time-bound repeat-author anti-spam check */
+    uint32_t rx_uptime_ms; /* Monotonic millis() at commit for 10-min time-capsule maturity */
     uint32_t offset;
     uint16_t record_bytes;
     uint8_t  seg_id;
     uint8_t  pkt_count;
+    bool     has_rx_uptime;
 } pm_wall_index_entry_t;
 
 typedef struct {
@@ -112,6 +115,7 @@ typedef struct {
     uint32_t                next_wall_seq;
     uint32_t                total_swaps_served;
     uint32_t                reply_cooldown_ms;
+    uint32_t                min_reply_age_ms; /* Default 10 min: don't echo a friend's just-drawn sketch */
     uint8_t                 reply_count;   /* Default 2 (1..3) */
 
     pm_wall_index_entry_t   index[PM_WALL_INDEX_CAP];
@@ -124,12 +128,6 @@ typedef struct {
     uint8_t                 cooldown_cursor;
     uint32_t                prng_state;
 } pm_wall_t;
-
-/**
- * Returns true if [channel_name] matches a recognized BlipHop Doodle Wall channel name
- * (case-insensitive): "BlipHopWall" (recommended, 11 chars), "BlipWall", "BHWall", or "DoodleWall".
- */
-bool pm_wall_is_wall_channel_name(const char *channel_name);
 
 /** Initializes wall state and scans existing flash segments into the RAM index. */
 void pm_wall_init(pm_wall_t *w, const pm_wall_storage_t *io, uint32_t total_flash_budget_bytes);

@@ -104,16 +104,6 @@ static size_t make_doodle_pkt(
 
 int main(void)
 {
-    /* 1. Channel name recognition (including BlipHopWall 11-char max!) */
-    CHECK(pm_wall_is_wall_channel_name("BlipHopWall"), "accepts BlipHopWall");
-    CHECK(pm_wall_is_wall_channel_name("bliphopwall"), "case-insensitive BlipHopWall");
-    CHECK(pm_wall_is_wall_channel_name("BlipWall"), "accepts BlipWall");
-    CHECK(pm_wall_is_wall_channel_name("BHWall"), "accepts BHWall");
-    CHECK(pm_wall_is_wall_channel_name("DoodleWall"), "accepts DoodleWall");
-    CHECK(!pm_wall_is_wall_channel_name("LongFast"), "rejects LongFast");
-    CHECK(!pm_wall_is_wall_channel_name("BlipHop"), "rejects general BlipHop chat");
-    CHECK(!pm_wall_is_wall_channel_name(""), "rejects empty name");
-
     mem_flash_t flash;
     memset(&flash, 0, sizeof(flash));
     pm_wall_storage_t io = { &flash, mem_seg_size, mem_seg_read, mem_seg_append, mem_seg_clear };
@@ -177,21 +167,29 @@ int main(void)
     }
     CHECK(w->index_count == 4u, "4 doodles persisted");
 
-    /* 5. Eve posts and requests K=2 replies -> must exclude Eve and return 2 distinct authors including Dave (newest) */
+    /* 5. Time-capsule maturity check: if Eve posts 5 seconds after Bob/Carol/Dave (< 10 min),
+     *    she must NOT receive friends' just-drawn sketches! Once >= 10 min elapses, she gets Dave (newest mature) + 1 older. */
     n = make_doodle_pkt(1, 0, 1, 0u, PM_OP_TEXT, "EVE", pkt);
     CHECK(pm_wall_ingest_packet(w, 0xE7E00005u, pkt, n, 10000u, 1700000050u, &should_reply) == PM_WALL_INGEST_COMMITTED,
           "commits Eve doodle");
-    CHECK(should_reply, "Eve gets swap reply");
+    CHECK(should_reply, "Eve eligible to check replies");
 
     uint16_t picks[3];
-    size_t np = pm_wall_select_replies(w, 0xE7E00005u, 10000u, picks, 3u);
-    CHECK(np == 2u, "selected default K=2 replies");
-    CHECK(w->index[picks[0]].orig_sender == 0xDA000004u, "first reply is newest non-self (Dave)");
-    CHECK(w->index[picks[1]].orig_sender != 0xE7E00005u && w->index[picks[1]].orig_sender != 0xDA000004u,
-          "second reply is distinct older author");
+    CHECK(pm_wall_select_replies(w, 0xE7E00005u, 10000u, picks, 3u) == 0u,
+          "skips sketches < 10 min old so co-located friends don't echo each other");
+
+    /* 10 minutes later (t = 610000 ms), Alice/Bob/Carol/Dave are mature, while Frank's fresh post at 605000 ms is NOT */
+    n = make_doodle_pkt(1, 0, 1, 0u, PM_OP_TEXT, "FRANK", pkt);
+    CHECK(pm_wall_ingest_packet(w, 0xF4A00006u, pkt, n, 605000u, 1700000650u, &should_reply) == PM_WALL_INGEST_COMMITTED,
+          "commits Frank fresh doodle");
+    size_t np = pm_wall_select_replies(w, 0xE7E00005u, 610000u, picks, 3u);
+    CHECK(np == 2u, "selected default K=2 mature replies after 10 min");
+    CHECK(w->index[picks[0]].orig_sender == 0xDA000004u, "first reply is newest MATURE non-self (Dave, skipping fresh Frank)");
+    CHECK(w->index[picks[1]].orig_sender != 0xE7E00005u && w->index[picks[1]].orig_sender != 0xDA000004u && w->index[picks[1]].orig_sender != 0xF4A00006u,
+          "second reply is distinct older mature author");
 
     /* Cooldown check: Eve immediately trying again gets 0 replies */
-    CHECK(pm_wall_select_replies(w, 0xE7E00005u, 20000u, picks, 3u) == 0u, "cooldown suppresses immediate repeat");
+    CHECK(pm_wall_select_replies(w, 0xE7E00005u, 620000u, picks, 3u) == 0u, "cooldown suppresses immediate repeat");
 
     /* 6. Cross-verify replay packet rewriting against pm_reasm_ingest() on a PUBLIC channel AND loop guard! */
     pm_wall_entry_t entry;

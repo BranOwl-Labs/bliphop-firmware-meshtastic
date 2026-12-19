@@ -33,7 +33,7 @@ constexpr float    kMaxAirUtilTxPct     = 20.0f;
 constexpr float    kMaxChannelUtilPct   = 35.0f;
 
 constexpr const char *kWallCfgPath      = "/prefs/pm_wall_cfg.bin";
-constexpr uint16_t kWallPublicRoomId16  = 0x4DD5u; /* SHA-256("bliphop-public-topic-v1:doodle-wall")[0..1] */
+constexpr uint16_t kWallPublicRoomId16  = 0x2488u; /* SHA-256("bliphop-public-topic-v1:scribble-wall")[0..1] */
 constexpr uint8_t  kPktTypeExtControl   = 6u;
 constexpr uint8_t  kPktTypeOverlayRoom  = 7u;
 constexpr uint8_t  kExtSubQuery         = 0x0Bu;
@@ -204,18 +204,14 @@ void DoodleWallModule::loadHostConfig()
         if (f) {
             uint8_t buf[12] = {};
             size_t got = (size_t)f.read(buf, sizeof(buf));
-            if (got >= 4u && buf[0] == 'W' && buf[1] == 'C') {
-                if (buf[2] == 1u) {
-                    host_enabled_ = (buf[3] & 0x01u) != 0u;
-                } else if (buf[2] == 2u && got >= 12u) {
-                    host_enabled_ = (buf[3] & 0x01u) != 0u;
-                    has_anchor_ = (buf[3] & 0x02u) != 0u;
-                    auto_disabled_moved_ = (buf[3] & 0x04u) != 0u;
-                    anchor_lat_i_ = (int32_t)(((uint32_t)buf[4] << 24) | ((uint32_t)buf[5] << 16) |
-                                              ((uint32_t)buf[6] << 8) | (uint32_t)buf[7]);
-                    anchor_lon_i_ = (int32_t)(((uint32_t)buf[8] << 24) | ((uint32_t)buf[9] << 16) |
-                                              ((uint32_t)buf[10] << 8) | (uint32_t)buf[11]);
-                }
+            if (got >= 12u && buf[0] == 'W' && buf[1] == 'C' && buf[2] == 2u) {
+                host_enabled_ = (buf[3] & 0x01u) != 0u;
+                has_anchor_ = (buf[3] & 0x02u) != 0u;
+                auto_disabled_moved_ = (buf[3] & 0x04u) != 0u;
+                anchor_lat_i_ = (int32_t)(((uint32_t)buf[4] << 24) | ((uint32_t)buf[5] << 16) |
+                                          ((uint32_t)buf[6] << 8) | (uint32_t)buf[7]);
+                anchor_lon_i_ = (int32_t)(((uint32_t)buf[8] << 24) | ((uint32_t)buf[9] << 16) |
+                                          ((uint32_t)buf[10] << 8) | (uint32_t)buf[11]);
             }
             f.close();
         }
@@ -373,25 +369,10 @@ bool DoodleWallModule::isBlipHopCarrierChannelIndex(uint8_t ch_idx) const
     return memcmp(ch.settings.psk.bytes, kBlipHopCarrierPsk16, sizeof(kBlipHopCarrierPsk16)) == 0;
 }
 
-bool DoodleWallModule::isLegacyWallChannelIndex(uint8_t ch_idx) const
-{
-    const meshtastic_Channel &ch = channels.getByIndex(ch_idx);
-    if (ch.role == meshtastic_Channel_Role_DISABLED) return false;
-    return pm_wall_is_wall_channel_name(ch.settings.name);
-}
-
 bool DoodleWallModule::hasBlipHopChannel() const
 {
     for (uint8_t i = 0u; i < MAX_NUM_CHANNELS; i++) {
         if (isBlipHopCarrierChannelIndex(i)) return true;
-    }
-    return false;
-}
-
-bool DoodleWallModule::hasLegacyWallChannel() const
-{
-    for (uint8_t i = 0u; i < MAX_NUM_CHANNELS; i++) {
-        if (isLegacyWallChannelIndex(i)) return true;
     }
     return false;
 }
@@ -532,20 +513,16 @@ bool DoodleWallModule::isAirspaceCongested() const
 
 ProcessMessage DoodleWallModule::handleReceived(const meshtastic_MeshPacket &mp)
 {
-    /* Strictly passive listener on BlipHop (when host_enabled_) or legacy BlipHopWall channel:
+    /* Strictly passive Scribble Wall listener on the shared BlipHop channel when host_enabled_:
      *   - Ignore local/self packets (never reply to ourselves)
-     *   - Ignore unicast DMs (public guestbook only, except EXT_QUERY_WALL_STATUS on BlipHop/BlipHopWall)
-     *   - Ignore non-wall channels
+     *   - Handle EXT_QUERY(WALL_STATUS) verification pings (hop_limit=0 reply on BlipHop)
+     *   - Ingest only PKT_OVERLAY_ROOM Mode 0 (Public, roomId16=0x2488, hasOrig=0, CANVAS_DATA)
      * Always returns ProcessMessage::CONTINUE so normal routing, phone BLE, and InkHUD work normally. */
     if (!nodeDB) return ProcessMessage::CONTINUE;
     const NodeNum myNum = nodeDB->getNodeNum();
     if (mp.from == 0 || mp.from == myNum) return ProcessMessage::CONTINUE;
     if (mp.which_payload_variant != meshtastic_MeshPacket_decoded_tag) return ProcessMessage::CONTINUE;
-
-    const bool is_bliphop_ch = isBlipHopCarrierChannelIndex(mp.channel);
-    const bool is_legacy_ch  = !is_bliphop_ch && isLegacyWallChannelIndex(mp.channel);
-    if (!is_bliphop_ch && !is_legacy_ch) return ProcessMessage::CONTINUE;
-    if (is_bliphop_ch && !isHostEnabled()) return ProcessMessage::CONTINUE;
+    if (!isBlipHopCarrierChannelIndex(mp.channel) || !isHostEnabled()) return ProcessMessage::CONTINUE;
 
     const uint8_t *payload = mp.decoded.payload.bytes;
     const size_t   len     = mp.decoded.payload.size;
@@ -553,53 +530,41 @@ ProcessMessage DoodleWallModule::handleReceived(const meshtastic_MeshPacket &mp)
         return ProcessMessage::CONTINUE;
     }
 
-    /* 1. Handle EXT_QUERY(WALL_STATUS) verification pings (hop_limit=0 reply on same channel) */
+    /* 1. Handle EXT_QUERY(WALL_STATUS) verification pings (hop_limit=0 reply on BlipHop) */
     if ((isBroadcast(mp.to) || mp.to == myNum) && handleExtQueryWallStatus(mp, payload, len)) {
         return ProcessMessage::CONTINUE;
     }
 
-    /* 2. Guestbook doodle ingest requires broadcast */
-    if (!isBroadcast(mp.to)) return ProcessMessage::CONTINUE;
+    /* 2. Scribble Wall ingest requires broadcast PKT_OVERLAY_ROOM Mode 0 (roomId16 == 0x2488) */
+    if (!isBroadcast(mp.to) || len < 10u) return ProcessMessage::CONTINUE;
+    const uint8_t b2 = payload[2];
+    const uint8_t ver = (uint8_t)((b2 >> 6) & 0x03u);
+    const uint8_t pkt_type = (uint8_t)((b2 >> 3) & 0x07u);
+    const bool has_orig = (b2 & 0x04u) != 0u;
+    const uint8_t mode = (uint8_t)(b2 & 0x03u);
+    if (ver != 1u || pkt_type != kPktTypeOverlayRoom || has_orig || mode != 0u) {
+        return ProcessMessage::CONTINUE;
+    }
+    const uint16_t room_id = (uint16_t)(((uint16_t)payload[7] << 8) | payload[8]);
+    if (room_id != kWallPublicRoomId16) return ProcessMessage::CONTINUE;
+    const uint8_t inner_flags = payload[9];
+    if ((inner_flags & 0xF0u) != 0u) return ProcessMessage::CONTINUE;
+    const uint8_t inner_pkt_type = (uint8_t)((inner_flags >> 1) & 0x07u);
+    const bool inner_deflated = (inner_flags & 0x01u) != 0u;
+    if (inner_pkt_type != 0u) return ProcessMessage::CONTINUE;
 
-    const uint8_t *ingest_ptr = payload;
-    size_t         ingest_len = len;
-    uint8_t        unwrapped_buf[PM_WALL_MAX_PKT_BYTES];
-
-    if (is_bliphop_ch) {
-        /* v2 unified single-channel mode: strictly accept PKT_OVERLAY_ROOM Mode 0 (Public)
-         * with hasOrig == 0, roomId16 == 0x4DD5 ("doodle-wall"), and innerPktType == CANVAS_DATA (0).
-         * All private encrypted BlipHop Groups (Mode 1/2) and other rooms are ignored. */
-        if (len < 10u) return ProcessMessage::CONTINUE;
-        const uint8_t b2 = payload[2];
-        const uint8_t ver = (uint8_t)((b2 >> 6) & 0x03u);
-        const uint8_t pkt_type = (uint8_t)((b2 >> 3) & 0x07u);
-        const bool has_orig = (b2 & 0x04u) != 0u;
-        const uint8_t mode = (uint8_t)(b2 & 0x03u);
-        if (ver != 1u || pkt_type != kPktTypeOverlayRoom || has_orig || mode != 0u) {
-            return ProcessMessage::CONTINUE;
-        }
-        const uint16_t room_id = (uint16_t)(((uint16_t)payload[7] << 8) | payload[8]);
-        if (room_id != kWallPublicRoomId16) return ProcessMessage::CONTINUE;
-        const uint8_t inner_flags = payload[9];
-        if ((inner_flags & 0xF0u) != 0u) return ProcessMessage::CONTINUE;
-        const uint8_t inner_pkt_type = (uint8_t)((inner_flags >> 1) & 0x07u);
-        const bool inner_deflated = (inner_flags & 0x01u) != 0u;
-        if (inner_pkt_type != 0u) return ProcessMessage::CONTINUE;
-
-        const size_t body_len = len - 10u;
-        if (7u + body_len > sizeof(unwrapped_buf)) return ProcessMessage::CONTINUE;
-        unwrapped_buf[0] = 0x50u;
-        unwrapped_buf[1] = 0x4Du;
-        unwrapped_buf[2] = (uint8_t)((1u << 6) | (inner_deflated ? 0x01u : 0x00u));
-        unwrapped_buf[3] = payload[3]; /* msgId hi */
-        unwrapped_buf[4] = payload[4]; /* msgId lo */
-        unwrapped_buf[5] = payload[5]; /* seq */
-        unwrapped_buf[6] = payload[6]; /* total */
-        if (body_len > 0u) {
-            memcpy(unwrapped_buf + 7u, payload + 10u, body_len);
-        }
-        ingest_ptr = unwrapped_buf;
-        ingest_len = 7u + body_len;
+    uint8_t unwrapped_buf[PM_WALL_MAX_PKT_BYTES];
+    const size_t body_len = len - 10u;
+    if (7u + body_len > sizeof(unwrapped_buf)) return ProcessMessage::CONTINUE;
+    unwrapped_buf[0] = 0x50u;
+    unwrapped_buf[1] = 0x4Du;
+    unwrapped_buf[2] = (uint8_t)((1u << 6) | (inner_deflated ? 0x01u : 0x00u));
+    unwrapped_buf[3] = payload[3]; /* msgId hi */
+    unwrapped_buf[4] = payload[4]; /* msgId lo */
+    unwrapped_buf[5] = payload[5]; /* seq */
+    unwrapped_buf[6] = payload[6]; /* total */
+    if (body_len > 0u) {
+        memcpy(unwrapped_buf + 7u, payload + 10u, body_len);
     }
 
     ensureInitialized();
@@ -611,27 +576,25 @@ ProcessMessage DoodleWallModule::handleReceived(const meshtastic_MeshPacket &mp)
     pm_wall_ingest_status_t st = pm_wall_ingest_packet(
         &wall_,
         (uint32_t)mp.from,
-        ingest_ptr,
-        ingest_len,
+        unwrapped_buf,
+        7u + body_len,
         now_ms,
         epoch_sec,
         &should_reply);
 
     if (st == PM_WALL_INGEST_COMMITTED) {
-        LOG_INFO("BlipHopWall: stored doodle from !%08lx (total=%u, used=%lu B, overlay=%d)",
+        LOG_INFO("ScribbleWall: stored sketch from !%08lx (total=%u, used=%lu B)",
                  (unsigned long)mp.from,
                  (unsigned)wall_.index_count,
-                 (unsigned long)pm_wall_used_bytes(&wall_),
-                 (int)is_bliphop_ch);
+                 (unsigned long)pm_wall_used_bytes(&wall_));
     } else if (st == PM_WALL_INGEST_RATE_LIMITED) {
-        LOG_INFO("BlipHopWall: rate-limited duplicate author !%08lx", (unsigned long)mp.from);
+        LOG_INFO("ScribbleWall: rate-limited duplicate author !%08lx", (unsigned long)mp.from);
     }
 
     if (should_reply && !tx_active_ && config.lora.tx_enabled) {
         size_t n = pm_wall_select_replies(&wall_, (uint32_t)mp.from, now_ms, tx_slots_, PM_WALL_DEFAULT_REPLY_COUNT);
         if (n > 0u) {
             tx_active_       = true;
-            tx_is_overlay_   = is_bliphop_ch;
             tx_channel_      = mp.channel;
             tx_slot_count_   = (uint8_t)n;
             tx_slot_cursor_  = 0u;
@@ -639,8 +602,8 @@ ProcessMessage DoodleWallModule::handleReceived(const meshtastic_MeshPacket &mp)
             tx_pkt_cursor_   = 0u;
             tx_started_ms_   = now_ms;
             tx_next_ms_      = now_ms + kInitialReplyDelayMs;
-            LOG_INFO("BlipHopWall: queued %u cached doodle(s) in reply to !%08lx on ch=%u (overlay=%d)",
-                     (unsigned)n, (unsigned long)mp.from, (unsigned)mp.channel, (int)tx_is_overlay_);
+            LOG_INFO("ScribbleWall: queued %u cached sketch(es) in reply to !%08lx on ch=%u",
+                     (unsigned)n, (unsigned long)mp.from, (unsigned)mp.channel);
             setIntervalFromNow(500);
         }
     }
@@ -714,13 +677,10 @@ int32_t DoodleWallModule::runOnce()
             replay,
             sizeof(replay));
 
-        if (rlen > 0u) {
-            const uint8_t *wire_ptr = replay;
-            size_t         wire_len = rlen;
-            uint8_t        overlay_replay[PM_WALL_MAX_REPLAY_PKT_BYTES + 3u];
-
-            if (tx_is_overlay_ && rlen >= 11u && (rlen + 3u) <= sizeof(overlay_replay)) {
-                /* Wrap replay into PKT_OVERLAY_ROOM Mode 0 (Public) with hasOrig=1, origSender=myNum, roomId=0x4DD5 */
+        if (rlen >= 11u) {
+            uint8_t overlay_replay[PM_WALL_MAX_REPLAY_PKT_BYTES + 3u];
+            if ((rlen + 3u) <= sizeof(overlay_replay)) {
+                /* Wrap replay into PKT_OVERLAY_ROOM Mode 0 (Public) with hasOrig=1, origSender=myNum, roomId=0x2488 */
                 const bool inner_deflated = (replay[2] & 0x01u) != 0u;
                 overlay_replay[0] = 0x50u;
                 overlay_replay[1] = 0x4Du;
@@ -733,27 +693,24 @@ int32_t DoodleWallModule::runOnce()
                 if (body_len > 0u) {
                     memcpy(overlay_replay + 14u, replay + 11u, body_len);
                 }
-                wire_ptr = overlay_replay;
-                wire_len = 14u + body_len;
-            }
-
-            if (wire_len <= sizeof(meshtastic_Data_payload_t::bytes)) {
-                meshtastic_MeshPacket *p = allocDataPacket();
-                if (p) {
-                    p->to        = NODENUM_BROADCAST;
-                    p->channel   = tx_channel_;
-                    p->hop_limit = 0;
-                    p->want_ack  = false;
-                    p->decoded.portnum      = meshtastic_PortNum_PRIVATE_APP;
-                    p->decoded.payload.size = (pb_size_t)wire_len;
-                    memcpy(p->decoded.payload.bytes, wire_ptr, wire_len);
-                    service->sendToMesh(p, RX_SRC_LOCAL);
-                    LOG_INFO("BlipHopWall: sent seq=%lu pkt %u/%u (%u B) hop=0 overlay=%d",
-                             (unsigned long)tx_entry_.wall_seq,
-                             (unsigned)(tx_pkt_cursor_ + 1u),
-                             (unsigned)tx_entry_.pkt_count,
-                             (unsigned)wire_len,
-                             (int)tx_is_overlay_);
+                const size_t wire_len = 14u + body_len;
+                if (wire_len <= sizeof(meshtastic_Data_payload_t::bytes)) {
+                    meshtastic_MeshPacket *p = allocDataPacket();
+                    if (p) {
+                        p->to        = NODENUM_BROADCAST;
+                        p->channel   = tx_channel_;
+                        p->hop_limit = 0;
+                        p->want_ack  = false;
+                        p->decoded.portnum      = meshtastic_PortNum_PRIVATE_APP;
+                        p->decoded.payload.size = (pb_size_t)wire_len;
+                        memcpy(p->decoded.payload.bytes, overlay_replay, wire_len);
+                        service->sendToMesh(p, RX_SRC_LOCAL);
+                        LOG_INFO("ScribbleWall: sent seq=%lu pkt %u/%u (%u B) hop=0",
+                                 (unsigned long)tx_entry_.wall_seq,
+                                 (unsigned)(tx_pkt_cursor_ + 1u),
+                                 (unsigned)tx_entry_.pkt_count,
+                                 (unsigned)wire_len);
+                    }
                 }
             }
         }

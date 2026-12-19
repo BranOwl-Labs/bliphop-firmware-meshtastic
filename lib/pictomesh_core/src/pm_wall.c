@@ -56,26 +56,6 @@ static void wr_be32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)(v & 0xFFu);
 }
 
-static bool streq_ci(const char *a, const char *b)
-{
-    if (!a || !b) return false;
-    while (*a && *b) {
-        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return false;
-        a++;
-        b++;
-    }
-    return (*a == '\0' && *b == '\0');
-}
-
-bool pm_wall_is_wall_channel_name(const char *channel_name)
-{
-    if (!channel_name || channel_name[0] == '\0') return false;
-    return streq_ci(channel_name, "BlipHopWall") ||
-           streq_ci(channel_name, "BlipWall") ||
-           streq_ci(channel_name, "BHWall") ||
-           streq_ci(channel_name, "DoodleWall");
-}
-
 static uint32_t prng_next(pm_wall_t *w)
 {
     uint32_t x = w->prng_state;
@@ -160,13 +140,15 @@ static void scan_segment(pm_wall_t *w, uint8_t seg_id, uint32_t *max_seq_out)
         if (!ok || crc != expected_crc) break;
 
         pm_wall_index_entry_t ie;
-        ie.wall_seq     = wall_seq;
-        ie.orig_sender  = orig_sender;
-        ie.rx_epoch_sec = rx_epoch_sec;
-        ie.offset       = off;
-        ie.record_bytes = (uint16_t)(cur - off);
-        ie.seg_id       = seg_id;
-        ie.pkt_count    = pkt_count;
+        ie.wall_seq      = wall_seq;
+        ie.orig_sender   = orig_sender;
+        ie.rx_epoch_sec  = rx_epoch_sec;
+        ie.rx_uptime_ms  = 0u;
+        ie.offset        = off;
+        ie.record_bytes  = (uint16_t)(cur - off);
+        ie.seg_id        = seg_id;
+        ie.pkt_count     = pkt_count;
+        ie.has_rx_uptime = false; /* Persisted before this boot -> already mature */
         index_push(w, &ie);
 
         if (max_seq_out && wall_seq > *max_seq_out) *max_seq_out = wall_seq;
@@ -231,6 +213,7 @@ void pm_wall_init(pm_wall_t *w, const pm_wall_storage_t *io, uint32_t total_flas
     if (total_flash_budget_bytes < 4096u) total_flash_budget_bytes = 4096u;
     w->seg_max_bytes = total_flash_budget_bytes / 2u;
     w->reply_cooldown_ms = PM_WALL_DEFAULT_COOLDOWN_MS;
+    w->min_reply_age_ms = PM_WALL_DEFAULT_MIN_REPLY_AGE_MS;
     w->reply_count = PM_WALL_DEFAULT_REPLY_COUNT;
     w->next_wall_seq = 1u;
     w->prng_state = 0x504D574Cu;
@@ -351,7 +334,7 @@ static bool author_in_recent_slots(const pm_wall_t *w, uint32_t sender, uint32_t
     return false;
 }
 
-static bool persist_staged_entry(pm_wall_t *w, const pm_wall_stage_slot_t *slot, uint32_t rx_epoch_sec)
+static bool persist_staged_entry(pm_wall_t *w, const pm_wall_stage_slot_t *slot, uint32_t now_ms, uint32_t rx_epoch_sec)
 {
     if (!w->io.seg_append || !w->io.seg_clear) return false;
 
@@ -402,13 +385,15 @@ static bool persist_staged_entry(pm_wall_t *w, const pm_wall_stage_slot_t *slot,
     w->active_size += (uint32_t)body_pos;
 
     pm_wall_index_entry_t ie;
-    ie.wall_seq     = seq;
-    ie.orig_sender  = slot->sender;
-    ie.rx_epoch_sec = rx_epoch_sec;
-    ie.offset       = write_off;
-    ie.record_bytes = (uint16_t)body_pos;
-    ie.seg_id       = w->active_seg;
-    ie.pkt_count    = slot->total;
+    ie.wall_seq      = seq;
+    ie.orig_sender   = slot->sender;
+    ie.rx_epoch_sec  = rx_epoch_sec;
+    ie.rx_uptime_ms  = now_ms;
+    ie.offset        = write_off;
+    ie.record_bytes  = (uint16_t)body_pos;
+    ie.seg_id        = w->active_seg;
+    ie.pkt_count     = slot->total;
+    ie.has_rx_uptime = true;
     index_push(w, &ie);
     return true;
 }
@@ -511,7 +496,7 @@ pm_wall_ingest_status_t pm_wall_ingest_packet(
         return PM_WALL_INGEST_RATE_LIMITED;
     }
 
-    bool persisted = persist_staged_entry(w, slot, rx_epoch_sec);
+    bool persisted = persist_staged_entry(w, slot, now_ms, rx_epoch_sec);
     slot->in_use = false;
     if (!persisted) {
         return PM_WALL_INGEST_IO_ERROR;
@@ -521,6 +506,12 @@ pm_wall_ingest_status_t pm_wall_ingest_packet(
         *should_reply_out = true;
     }
     return PM_WALL_INGEST_COMMITTED;
+}
+
+static bool entry_is_mature(const pm_wall_t *w, const pm_wall_index_entry_t *ie, uint32_t now_ms)
+{
+    if (w->min_reply_age_ms == 0u || !ie->has_rx_uptime) return true;
+    return (uint32_t)(now_ms - ie->rx_uptime_ms) >= w->min_reply_age_ms;
 }
 
 size_t pm_wall_select_replies(
@@ -541,9 +532,9 @@ size_t pm_wall_select_replies(
     size_t picked = 0u;
     uint32_t picked_authors[PM_WALL_MAX_REPLY_ENTRIES];
 
-    /* 1. Pick the single newest entry NOT authored by requester */
+    /* 1. Pick the single newest MATURE (>= min_reply_age_ms) entry NOT authored by requester */
     for (int i = (int)w->index_count - 1; i >= 0; i--) {
-        if (w->index[i].orig_sender != requester_node_num) {
+        if (w->index[i].orig_sender != requester_node_num && entry_is_mature(w, &w->index[i], now_ms)) {
             index_slots_out[picked] = (uint16_t)i;
             picked_authors[picked] = w->index[i].orig_sender;
             picked++;
@@ -552,7 +543,7 @@ size_t pm_wall_select_replies(
     }
     if (picked == 0u) return 0u;
 
-    /* 2. Collect candidate older indices (excluding requester & already-picked slot/authors) */
+    /* 2. Collect candidate older mature indices (excluding requester & already-picked slot/authors) */
     if (picked < want && w->index_count > 1u) {
         uint16_t cands[PM_WALL_INDEX_CAP];
         uint16_t cand_n = 0u;
@@ -560,13 +551,15 @@ size_t pm_wall_select_replies(
             if (i == index_slots_out[0]) continue;
             if (w->index[i].orig_sender == requester_node_num) continue;
             if (w->index[i].orig_sender == picked_authors[0]) continue;
+            if (!entry_is_mature(w, &w->index[i], now_ms)) continue;
             cands[cand_n++] = i;
         }
-        /* Fallback: allow same-author older sketches if no other distinct authors exist */
+        /* Fallback: allow same-author older mature sketches if no other distinct authors exist */
         if (cand_n == 0u) {
             for (uint16_t i = 0; i < w->index_count; i++) {
                 if (i == index_slots_out[0]) continue;
                 if (w->index[i].orig_sender == requester_node_num) continue;
+                if (!entry_is_mature(w, &w->index[i], now_ms)) continue;
                 cands[cand_n++] = i;
             }
         }
