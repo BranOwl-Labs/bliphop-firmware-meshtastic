@@ -1,0 +1,7 @@
+﻿dist/
+.meshtastic-upstream/
+*.exe
+*.o
+out_*.pbm
+__pycache__/
+.pio/

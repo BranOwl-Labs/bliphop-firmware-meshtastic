@@ -1,8 +1,8 @@
 /**
- * PictoMeshModule — Meshtastic SinglePortModule for Heltec MeshPocket Gen 1
+ * PictoMeshModule â€” Meshtastic SinglePortModule for Heltec MeshPocket Gen 1
  *
  * 1. Listens passively on meshtastic_PortNum_PRIVATE_APP (256), filters for "PM" magic,
- *    feeds incoming canvas/media packets into the static zero-malloc pictomesh_core
+ *    feeds incoming canvas/media packets into the static zero-malloc bliphop_core
  *    reassembler, and ALWAYS returns ProcessMessage::CONTINUE for RF traffic so packets
  *    still forward over BLE to Android PictoMesh and route normally across the mesh.
  * 2. Handles local phone-to-radio EXT_CONTROL (pktType=6) RPCs addressed strictly to

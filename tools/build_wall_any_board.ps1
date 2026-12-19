@@ -12,14 +12,14 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Board,
-    [string]$MeshtasticDir = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) ".meshtastic-upstream")
+    [string]$MeshtasticDir = (Join-Path (Split-Path -Parent $PSScriptRoot) ".meshtastic-upstream")
 )
 
 $ErrorActionPreference = "Stop"
 $ToolsDir = $PSScriptRoot
 $DistDir  = Join-Path (Split-Path -Parent $ToolsDir) "dist"
 
-# 1. Sync latest pictomesh_core (including pm_wall) + overlay (DoodleWallModule) into upstream clone
+# 1. Sync latest bliphop_core (including pm_wall) + overlay (DoodleWallModule) into upstream clone
 & (Join-Path $ToolsDir "install_into_meshtastic.ps1") -MeshtasticDir $MeshtasticDir
 
 # 2. Locate PlatformIO Python
@@ -39,7 +39,7 @@ try {
     Pop-Location
 }
 
-# 4. Stage built artifacts into firmware/meshpocket/dist/
+# 4. Stage built artifacts into dist/
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 $BuildOut = Join-Path $MeshtasticDir ".pio\build\$Board"
 Get-ChildItem $BuildOut -File | Where-Object { $_.Extension -in @(".uf2", ".bin", ".zip") -and $_.Name -like "firmware-*" } | ForEach-Object {

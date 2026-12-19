@@ -1,5 +1,5 @@
 /**
- * Desktop C99 Verification Suite for lib/pictomesh_core
+ * Desktop C99 Verification Suite for lib/bliphop_core
  *
  * Tests:
  *  1. Static RAM footprint assertions (proves <= 22 KB static RAM on nRF52840)
@@ -256,6 +256,6 @@ int main(void) {
     verify_packet_bundle("fixtures/placeholders_voice_photo.pmbin","out_placeholder.pbm", "Gus",   false, true,  "Meet at the ridge at 5pm!");
     verify_packet_bundle("fixtures/flipbook_2frame.pmbin",        "out_flipbook.pbm",     "Hana",  false, false, NULL);
 
-    printf("\nALL PICTOMESH_CORE C99 TESTS PASSED!\n");
+    printf("\nALL bliphop_core C99 TESTS PASSED!\n");
     return 0;
 }

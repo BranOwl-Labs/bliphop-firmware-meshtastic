@@ -11,14 +11,16 @@ param(
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
-$CoreSrc = Join-Path $Root "lib\pictomesh_core"
+$CoreSrc = Join-Path $Root "lib\bliphop_core"
 $OverlaySrc = Join-Path $Root "meshtastic_overlay"
 
 if (-not (Test-Path (Join-Path $MeshtasticDir "platformio.ini"))) {
     throw "Target directory '$MeshtasticDir' does not look like a meshtastic/firmware clone (missing platformio.ini)."
 }
 
-$CoreDst = Join-Path $MeshtasticDir "lib\pictomesh_core"
+$OldCoreDst = Join-Path $MeshtasticDir "lib\pictomesh_core"
+if (Test-Path $OldCoreDst) { Remove-Item -Recurse -Force $OldCoreDst }
+$CoreDst = Join-Path $MeshtasticDir "lib\bliphop_core"
 if (Test-Path $CoreDst) {
     Remove-Item -Recurse -Force $CoreDst
 }
@@ -49,6 +51,6 @@ if ((Test-Path $OemPrefsPath) -and (Test-Path $TargetUserPrefs)) {
     [System.IO.File]::WriteAllText($TargetUserPrefs, $Jsonc, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-Write-Host "Installed pictomesh_core, MeshPocket InkHUD overlay, and PictoMesh boot logo into $MeshtasticDir"
-Write-Host "Next: add the 3 wiring hooks listed in firmware\meshpocket\README.md and run:"
+Write-Host "Installed bliphop_core, MeshPocket InkHUD overlay, and PictoMesh boot logo into $MeshtasticDir"
+Write-Host "Next: add the 3 wiring hooks listed in README.md and run:"
 Write-Host "  pio run -e heltec-mesh-pocket-5000-inkhud"
