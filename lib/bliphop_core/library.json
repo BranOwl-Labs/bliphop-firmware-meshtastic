@@ -1,4 +1,4 @@
-﻿{
+{
   "name": "bliphop_core",
   "version": "1.0.0",
   "description": "Zero-malloc C99 BlipHop v1 wire parser, reassembler, bit-packed Mini-JBIG decoder, Scribble Wall ring buffer, and 1-bit E-Ink canvas renderer",
