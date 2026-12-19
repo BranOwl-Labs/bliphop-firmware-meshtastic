@@ -14,6 +14,7 @@
 #include "RadioLibInterface.h"
 #include "SPILock.h"
 #include "concurrency/LockGuard.h"
+#include "gps/GeoCoord.h"
 
 #include <string.h>
 
@@ -26,6 +27,8 @@ constexpr uint32_t kInitialReplyDelayMs = 3500u;  /* Let visitor's own LoRa TX/r
 constexpr uint32_t kInterDoodleGapMs    = 1500u;  /* Extra pause between separate doodles in a burst */
 constexpr uint32_t kMaxTxQueueAgeMs     = 45000u; /* Abort stale reply burst if channel stays jammed */
 constexpr uint32_t kQueryReplyCooldownMs = 1500u; /* Rate-limit EXT_QUERY(WALL_STATUS) replies */
+constexpr uint32_t kGpsMobilityCheckMs  = 60000u; /* Poll live GPS anchor once per minute while hosting */
+constexpr float    kMaxAnchorDriftM     = 500.0f; /* Auto-disable Host Mode if radio moves > 500 m (2 fixes) */
 constexpr float    kMaxAirUtilTxPct     = 20.0f;
 constexpr float    kMaxChannelUtilPct   = 35.0f;
 
@@ -190,14 +193,29 @@ void DoodleWallModule::loadHostConfig()
 #else
     host_enabled_ = false;
 #endif
+    has_anchor_ = false;
+    auto_disabled_moved_ = false;
+    anchor_lat_i_ = 0;
+    anchor_lon_i_ = 0;
 #ifdef FSCom
     concurrency::LockGuard g(spiLock);
     if (FSCom.exists(kWallCfgPath)) {
         File f = FSCom.open(kWallCfgPath, FILE_O_READ);
         if (f) {
-            uint8_t buf[4] = {};
-            if (f.read(buf, sizeof(buf)) == sizeof(buf) && buf[0] == 'W' && buf[1] == 'C' && buf[2] == 1u) {
-                host_enabled_ = (buf[3] & 0x01u) != 0u;
+            uint8_t buf[12] = {};
+            size_t got = (size_t)f.read(buf, sizeof(buf));
+            if (got >= 4u && buf[0] == 'W' && buf[1] == 'C') {
+                if (buf[2] == 1u) {
+                    host_enabled_ = (buf[3] & 0x01u) != 0u;
+                } else if (buf[2] == 2u && got >= 12u) {
+                    host_enabled_ = (buf[3] & 0x01u) != 0u;
+                    has_anchor_ = (buf[3] & 0x02u) != 0u;
+                    auto_disabled_moved_ = (buf[3] & 0x04u) != 0u;
+                    anchor_lat_i_ = (int32_t)(((uint32_t)buf[4] << 24) | ((uint32_t)buf[5] << 16) |
+                                              ((uint32_t)buf[6] << 8) | (uint32_t)buf[7]);
+                    anchor_lon_i_ = (int32_t)(((uint32_t)buf[8] << 24) | ((uint32_t)buf[9] << 16) |
+                                              ((uint32_t)buf[10] << 8) | (uint32_t)buf[11]);
+                }
             }
             f.close();
         }
@@ -219,7 +237,22 @@ bool DoodleWallModule::saveHostConfig()
     File f = FSCom.open(kWallCfgPath, FILE_O_WRITE, true);
 #endif
     if (!f) return false;
-    uint8_t buf[4] = { 'W', 'C', 1u, host_enabled_ ? 1u : 0u };
+    uint8_t flags = (host_enabled_ ? 0x01u : 0x00u) |
+                    (has_anchor_ ? 0x02u : 0x00u) |
+                    (auto_disabled_moved_ ? 0x04u : 0x00u);
+    uint8_t buf[12];
+    buf[0] = 'W';
+    buf[1] = 'C';
+    buf[2] = 2u;
+    buf[3] = flags;
+    buf[4] = (uint8_t)(((uint32_t)anchor_lat_i_ >> 24) & 0xFFu);
+    buf[5] = (uint8_t)(((uint32_t)anchor_lat_i_ >> 16) & 0xFFu);
+    buf[6] = (uint8_t)(((uint32_t)anchor_lat_i_ >> 8) & 0xFFu);
+    buf[7] = (uint8_t)((uint32_t)anchor_lat_i_ & 0xFFu);
+    buf[8] = (uint8_t)(((uint32_t)anchor_lon_i_ >> 24) & 0xFFu);
+    buf[9] = (uint8_t)(((uint32_t)anchor_lon_i_ >> 16) & 0xFFu);
+    buf[10] = (uint8_t)(((uint32_t)anchor_lon_i_ >> 8) & 0xFFu);
+    buf[11] = (uint8_t)((uint32_t)anchor_lon_i_ & 0xFFu);
     size_t wrote = (size_t)f.write(buf, sizeof(buf));
     f.flush();
     f.close();
@@ -229,18 +262,97 @@ bool DoodleWallModule::saveHostConfig()
 #endif
 }
 
+void DoodleWallModule::captureAnchorFromSelfPosition()
+{
+    has_anchor_ = false;
+    anchor_lat_i_ = 0;
+    anchor_lon_i_ = 0;
+    moved_fix_streak_ = 0u;
+    if (!nodeDB) return;
+    meshtastic_NodeInfoLite *ourNode = nodeDB->getMeshNode(nodeDB->getNodeNum());
+    if (ourNode &&
+        nodeDB->hasValidPosition(ourNode) &&
+        ourNode->position.location_source != meshtastic_Position_LocSource_LOC_MANUAL) {
+        has_anchor_ = true;
+        anchor_lat_i_ = ourNode->position.latitude_i;
+        anchor_lon_i_ = ourNode->position.longitude_i;
+        last_gps_lat_i_ = anchor_lat_i_;
+        last_gps_lon_i_ = anchor_lon_i_;
+    }
+}
+
+void DoodleWallModule::checkGpsMobilityShutoff()
+{
+    if (!host_enabled_ || !nodeDB) return;
+    const uint32_t now_ms = millis();
+    if (last_gps_check_ms_ != 0u && (now_ms - last_gps_check_ms_) < 15000u) return;
+    last_gps_check_ms_ = now_ms;
+
+    meshtastic_NodeInfoLite *ourNode = nodeDB->getMeshNode(nodeDB->getNodeNum());
+    if (!ourNode || !nodeDB->hasValidPosition(ourNode)) return;
+    /* Stationary repeaters configured with a manual Fixed Position never auto-disable */
+    if (ourNode->position.location_source == meshtastic_Position_LocSource_LOC_MANUAL) return;
+
+    const int32_t cur_lat_i = ourNode->position.latitude_i;
+    const int32_t cur_lon_i = ourNode->position.longitude_i;
+    if (!has_anchor_) {
+        has_anchor_ = true;
+        anchor_lat_i_ = cur_lat_i;
+        anchor_lon_i_ = cur_lon_i;
+        last_gps_lat_i_ = cur_lat_i;
+        last_gps_lon_i_ = cur_lon_i;
+        saveHostConfig();
+        return;
+    }
+
+    const float dist_m = GeoCoord::latLongToMeter(
+        anchor_lat_i_ * 1e-7f, anchor_lon_i_ * 1e-7f,
+        cur_lat_i * 1e-7f, cur_lon_i * 1e-7f);
+    if (dist_m > kMaxAnchorDriftM) {
+        if (moved_fix_streak_ == 0u || cur_lat_i != last_gps_lat_i_ || cur_lon_i != last_gps_lon_i_) {
+            moved_fix_streak_++;
+        }
+        last_gps_lat_i_ = cur_lat_i;
+        last_gps_lon_i_ = cur_lon_i;
+        if (moved_fix_streak_ >= 2u) {
+            host_enabled_ = false;
+            auto_disabled_moved_ = true;
+            tx_active_ = false;
+            tx_entry_loaded_ = false;
+            saveHostConfig();
+            LOG_INFO("BlipHopWall: radio moved %.0fm (>500m) from anchor — auto-disabled Host Mode", dist_m);
+        }
+    } else {
+        moved_fix_streak_ = 0u;
+        last_gps_lat_i_ = cur_lat_i;
+        last_gps_lon_i_ = cur_lon_i;
+    }
+}
+
 bool DoodleWallModule::isHostEnabled()
 {
     loadHostConfig();
     return host_enabled_;
 }
 
+bool DoodleWallModule::wasAutoDisabledMoved()
+{
+    loadHostConfig();
+    return auto_disabled_moved_;
+}
+
 void DoodleWallModule::setHostEnabled(bool enabled)
 {
     ensureInitialized();
     host_enabled_ = enabled;
+    auto_disabled_moved_ = false;
+    moved_fix_streak_ = 0u;
+    if (enabled) {
+        captureAnchorFromSelfPosition();
+        setIntervalFromNow(kGpsMobilityCheckMs);
+    }
     saveHostConfig();
-    LOG_INFO("BlipHopWall: host mode %s", host_enabled_ ? "ENABLED" : "DISABLED");
+    LOG_INFO("BlipHopWall: host mode %s (anchor=%d)", host_enabled_ ? "ENABLED" : "DISABLED", (int)has_anchor_);
 }
 
 void DoodleWallModule::clearWall()
@@ -539,13 +651,18 @@ ProcessMessage DoodleWallModule::handleReceived(const meshtastic_MeshPacket &mp)
 int32_t DoodleWallModule::runOnce()
 {
     if (!fs_initialized_) {
-        /* Lazy-init once FSCom is mounted, then sleep indefinitely until a wall reply is queued */
+        /* Lazy-init once FSCom is mounted, then poll every 60s while hosting for GPS mobility shutoff */
         ensureInitialized();
-        return tx_active_ ? 500 : INT32_MAX;
+        if (tx_active_) return 500;
+        return host_enabled_ ? (int32_t)kGpsMobilityCheckMs : INT32_MAX;
+    }
+
+    if (host_enabled_) {
+        checkGpsMobilityShutoff();
     }
 
     if (!tx_active_) {
-        return INT32_MAX;
+        return host_enabled_ ? (int32_t)kGpsMobilityCheckMs : INT32_MAX;
     }
 
     const uint32_t now_ms = millis();

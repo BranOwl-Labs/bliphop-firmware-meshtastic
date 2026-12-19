@@ -52,6 +52,7 @@ class DoodleWallModule : public SinglePortModule, private concurrency::OSThread
         return wall_.index[wall_.index_count - 1u].wall_seq;
     }
     bool     isHostEnabled();
+    bool     wasAutoDisabledMoved();
     void     setHostEnabled(bool enabled);
     bool     hasBlipHopChannel() const;
     bool     hasLegacyWallChannel() const;
@@ -65,6 +66,8 @@ class DoodleWallModule : public SinglePortModule, private concurrency::OSThread
     void     ensureInitialized();
     void     loadHostConfig();
     bool     saveHostConfig();
+    void     captureAnchorFromSelfPosition();
+    void     checkGpsMobilityShutoff();
     bool     isBlipHopCarrierChannelIndex(uint8_t ch_idx) const;
     bool     isLegacyWallChannelIndex(uint8_t ch_idx) const;
     bool     handleExtQueryWallStatus(const meshtastic_MeshPacket &mp, const uint8_t *payload, size_t len);
@@ -85,6 +88,14 @@ class DoodleWallModule : public SinglePortModule, private concurrency::OSThread
     bool     fs_initialized_ = false;
     bool     host_cfg_loaded_ = false;
     bool     host_enabled_ = false;
+    bool     has_anchor_ = false;
+    bool     auto_disabled_moved_ = false;
+    int32_t  anchor_lat_i_ = 0;
+    int32_t  anchor_lon_i_ = 0;
+    int32_t  last_gps_lat_i_ = 0;
+    int32_t  last_gps_lon_i_ = 0;
+    uint8_t  moved_fix_streak_ = 0u;
+    uint32_t last_gps_check_ms_ = 0u;
     uint32_t last_query_reply_ms_ = 0u;
 
     /* Paced replay TX queue (zero malloc) */
