@@ -8,6 +8,7 @@
 #include "pm_wire.h"
 #include "pm_stamps_24x24.h"
 #include "pm_font5x7.h"
+#include "pm_emoji.h"
 #include "pm_sin_lut.h"
 #include <string.h>
 
@@ -192,6 +193,69 @@ static void draw_quad_bezier(
     }
 }
 
+static void draw_stroke_points(
+    pm_canvas_t *c,
+    const pm_canvas_meta_t *meta,
+    const uint8_t *xs,
+    const uint8_t *ys,
+    uint16_t point_count,
+    uint16_t color565,
+    uint8_t brush_size,
+    bool is_eraser,
+    bool smooth,
+    uint8_t brush_style,
+    bool dark_bg
+) {
+    if (point_count == 0u) return;
+    bool ink = is_eraser ? false : fg_color_to_ink(color565, dark_bg);
+    uint8_t style = is_eraser ? 0u : brush_style;
+
+    /* Scale brush diameter (1..16 logical px) to 122px canvas radius */
+    int mw = (int)(meta->width ? meta->width : 256u);
+    int px_diam = ((int)brush_size * (int)c->view_w + mw / 2) / mw;
+    int radius = (px_diam <= 1) ? 0 : (px_diam / 2);
+
+    if (point_count == 1u) {
+        draw_disc(c, meta, map_x(c, meta, xs[0]), map_y(c, meta, ys[0]), radius, ink, is_eraser, style);
+        return;
+    }
+
+    if (smooth && point_count >= 3u) {
+        int p0x = map_x(c, meta, xs[0]);
+        int p0y = map_y(c, meta, ys[0]);
+        int p1x = map_x(c, meta, xs[1]);
+        int p1y = map_y(c, meta, ys[1]);
+        int mid_x = (p0x + p1x) / 2;
+        int mid_y = (p0y + p1y) / 2;
+        draw_thick_line(c, meta, p0x, p0y, mid_x, mid_y, radius, ink, is_eraser, style);
+
+        int prev_mx = mid_x;
+        int prev_my = mid_y;
+        for (uint16_t i = 1; i + 1 < point_count; i++) {
+            int cx = map_x(c, meta, xs[i]);
+            int cy = map_y(c, meta, ys[i]);
+            int nx = map_x(c, meta, xs[i + 1]);
+            int ny = map_y(c, meta, ys[i + 1]);
+            int next_mx = (cx + nx) / 2;
+            int next_my = (cy + ny) / 2;
+            draw_quad_bezier(c, meta, prev_mx, prev_my, cx, cy, next_mx, next_my, radius, ink, is_eraser, style);
+            prev_mx = next_mx;
+            prev_my = next_my;
+        }
+        int last_x = map_x(c, meta, xs[point_count - 1]);
+        int last_y = map_y(c, meta, ys[point_count - 1]);
+        draw_thick_line(c, meta, prev_mx, prev_my, last_x, last_y, radius, ink, is_eraser, style);
+    } else {
+        for (uint16_t i = 0; i + 1 < point_count; i++) {
+            int x0 = map_x(c, meta, xs[i]);
+            int y0 = map_y(c, meta, ys[i]);
+            int x1 = map_x(c, meta, xs[i + 1]);
+            int y1 = map_y(c, meta, ys[i + 1]);
+            draw_thick_line(c, meta, x0, y0, x1, y1, radius, ink, is_eraser, style);
+        }
+    }
+}
+
 static void render_stroke(
     pm_canvas_t *c,
     const pm_canvas_meta_t *meta,
@@ -207,56 +271,10 @@ static void render_stroke(
     }
 
     uint16_t color = hdr.has_color ? hdr.color565 : rec->active_color565;
-    bool ink = fg_color_to_ink(color, dark_bg);
-    uint8_t style = hdr.is_eraser ? 0u : rec->active_brush_style;
-
-    /* Scale brush diameter (1..16 logical px) to 122px canvas radius */
-    int px_diam = ((int)hdr.brush_size * (int)c->view_w + (int)meta->width / 2) / (int)meta->width;
-    int radius = (px_diam <= 1) ? 0 : (px_diam / 2);
-
-    if (hdr.point_count == 1) {
-        draw_disc(c, meta, map_x(c, meta, xs[0]), map_y(c, meta, ys[0]), radius, ink, hdr.is_eraser, style);
-        return;
-    }
-
-    if (hdr.smooth && hdr.point_count >= 3) {
-        int p0x = map_x(c, meta, xs[0]);
-        int p0y = map_y(c, meta, ys[0]);
-        int p1x = map_x(c, meta, xs[1]);
-        int p1y = map_y(c, meta, ys[1]);
-        int mid_x = (p0x + p1x) / 2;
-        int mid_y = (p0y + p1y) / 2;
-        draw_thick_line(c, meta, p0x, p0y, mid_x, mid_y, radius, ink, hdr.is_eraser, style);
-
-        int prev_mx = mid_x;
-        int prev_my = mid_y;
-        for (uint16_t i = 1; i + 1 < hdr.point_count; i++) {
-            int cx = map_x(c, meta, xs[i]);
-            int cy = map_y(c, meta, ys[i]);
-            int nx = map_x(c, meta, xs[i + 1]);
-            int ny = map_y(c, meta, ys[i + 1]);
-            int next_mx = (cx + nx) / 2;
-            int next_my = (cy + ny) / 2;
-            draw_quad_bezier(c, meta, prev_mx, prev_my, cx, cy, next_mx, next_my, radius, ink, hdr.is_eraser, style);
-            prev_mx = next_mx;
-            prev_my = next_my;
-        }
-        int last_x = map_x(c, meta, xs[hdr.point_count - 1]);
-        int last_y = map_y(c, meta, ys[hdr.point_count - 1]);
-        draw_thick_line(c, meta, prev_mx, prev_my, last_x, last_y, radius, ink, hdr.is_eraser, style);
-    } else {
-        for (uint16_t i = 0; i + 1 < hdr.point_count; i++) {
-            int x0 = map_x(c, meta, xs[i]);
-            int y0 = map_y(c, meta, ys[i]);
-            int x1 = map_x(c, meta, xs[i + 1]);
-            int y1 = map_y(c, meta, ys[i + 1]);
-            draw_thick_line(c, meta, x0, y0, x1, y1, radius, ink, hdr.is_eraser, style);
-            if (style == 1u) {
-                /* Sketch: subtle secondary pass offset by (1, 1) */
-                draw_thick_line(c, meta, x0 + 1, y0, x1 + 1, y1 + 1, 0, ink, false, 0u);
-            }
-        }
-    }
+    draw_stroke_points(
+        c, meta, xs, ys, hdr.point_count,
+        color, hdr.brush_size, hdr.is_eraser, hdr.smooth, rec->active_brush_style, dark_bg
+    );
 }
 
 /* --- Crisp 5x7 Bitmap Text Renderer (Upright + Rotated + Optional Halo) --- */
@@ -314,6 +332,51 @@ static void draw_glyph_5x7(
     }
 }
 
+static void draw_glyph_emoji_12x12(
+    pm_canvas_t *c,
+    int x0, int y0,
+    uint8_t glyph_idx,
+    int emoji_scale,
+    bool ink,
+    bool halo,
+    bool has_rot,
+    int origin_x, int origin_y,
+    int32_t cos_q14, int32_t sin_q14
+) {
+    for (int pass = (halo ? 0 : 1); pass <= 1; pass++) {
+        bool draw_ink = (pass == 0) ? (!ink) : ink;
+        for (uint8_t row = 0; row < PM_EMOJI_HEIGHT; row++) {
+            for (uint8_t col = 0; col < PM_EMOJI_WIDTH; col++) {
+                if (!pm_emoji_get_pixel(glyph_idx, col, row)) continue;
+                for (int sy = 0; sy < emoji_scale; sy++) {
+                    for (int sx = 0; sx < emoji_scale; sx++) {
+                        int lx = x0 + (int)col * emoji_scale + sx;
+                        int ly = y0 + (int)row * emoji_scale + sy;
+                        int px, py;
+                        if (has_rot) {
+                            int dx = lx - origin_x;
+                            int dy = ly - origin_y;
+                            px = origin_x + (int)((dx * cos_q14 - dy * sin_q14 + 8192) >> 14);
+                            py = origin_y + (int)((dx * sin_q14 + dy * cos_q14 + 8192) >> 14);
+                        } else {
+                            px = lx;
+                            py = ly;
+                        }
+                        if (pass == 0) {
+                            fb_set_px(c, px - 1, py, draw_ink);
+                            fb_set_px(c, px + 1, py, draw_ink);
+                            fb_set_px(c, px, py - 1, draw_ink);
+                            fb_set_px(c, px, py + 1, draw_ink);
+                        } else {
+                            fb_set_px(c, px, py, draw_ink);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void render_text(
     pm_canvas_t *c,
     const pm_canvas_meta_t *meta,
@@ -339,6 +402,9 @@ static void render_text(
     int logical_px = 8 + (int)txt.font_size * 2;
     int screen_px = (logical_px * (int)c->view_w) / (int)(meta->width ? meta->width : 256);
     int scale = (screen_px >= 16) ? 3 : ((screen_px >= 10) ? 2 : 1);
+    int emoji_scale = (scale >= 3) ? 2 : 1;
+    int emoji_h = (int)PM_EMOJI_HEIGHT * emoji_scale;
+    int emoji_y_offset = (7 * scale - emoji_h) / 2;
 
     int anchor_x = map_x(c, meta, txt.x);
     /* Android drawText uses baseline at y -> top of 5x7 glyph is approx y - 6*scale */
@@ -352,23 +418,53 @@ static void render_text(
     int cur_y = anchor_y;
     int adv_x = 6 * scale;
     int adv_y = 9 * scale;
+    int line_adv_y = adv_y;
 
-    for (uint16_t i = 0; i < txt.text_len; i++) {
-        char ch = txt.text[i];
-        if (ch == '\n') {
-            cur_x = anchor_x;
-            cur_y += adv_y;
-            continue;
-        }
-        /* Skip UTF-8 continuation bytes so multi-byte emoji don't spam multiple '?' */
-        if (((uint8_t)ch & 0xC0u) == 0x80u) {
-            continue;
-        }
-        draw_glyph_5x7(
-            c, cur_x, cur_y, ch, scale, ink, halo,
-            has_rot, anchor_x, anchor_y + 6 * scale, cos_q14, sin_q14
+    uint16_t i = 0;
+    while (i < txt.text_len) {
+        uint32_t cp = 0;
+        uint8_t consumed = pm_emoji_decode_utf8(
+            (const uint8_t *)(txt.text + i),
+            (size_t)(txt.text_len - i),
+            &cp
         );
-        cur_x += adv_x;
+        if (consumed == 0u) break;
+        i = (uint16_t)(i + consumed);
+
+        if (cp == (uint32_t)'\n') {
+            cur_x = anchor_x;
+            cur_y += line_adv_y;
+            line_adv_y = adv_y;
+            continue;
+        }
+        if (cp < 0x80u) {
+            draw_glyph_5x7(
+                c, cur_x, cur_y, (char)cp, scale, ink, halo,
+                has_rot, anchor_x, anchor_y + 6 * scale, cos_q14, sin_q14
+            );
+            cur_x += adv_x;
+            continue;
+        }
+        if (pm_emoji_is_ignorable_modifier(cp)) {
+            continue;
+        }
+        int16_t glyph_idx = pm_emoji_lookup(cp);
+        if (glyph_idx >= 0) {
+            draw_glyph_emoji_12x12(
+                c, cur_x, cur_y + emoji_y_offset, (uint8_t)glyph_idx, emoji_scale,
+                ink, halo, has_rot, anchor_x, anchor_y + 6 * scale, cos_q14, sin_q14
+            );
+            cur_x += (int)PM_EMOJI_ADVANCE * emoji_scale;
+            if (emoji_h + 2 > line_adv_y) {
+                line_adv_y = emoji_h + 2;
+            }
+        } else {
+            draw_glyph_5x7(
+                c, cur_x, cur_y, '?', scale, ink, halo,
+                has_rot, anchor_x, anchor_y + 6 * scale, cos_q14, sin_q14
+            );
+            cur_x += adv_x;
+        }
     }
 }
 
@@ -760,28 +856,22 @@ static void render_stroke_pack(
         total_pts += num_pts;
         if (total_pts > 2048) return;
 
+        uint8_t xs[PM_MAX_STROKE_POINTS];
+        uint8_t ys[PM_MAX_STROKE_POINTS];
         int jx = pm_sp_decode_signed(&dec, jump_mag, jump_sign);
         int jy = pm_sp_decode_signed(&dec, jump_mag, jump_sign);
         int cx = pm_clamp_u8(last_x + jx);
         int cy = pm_clamp_u8(last_y + jy);
+        xs[0] = (uint8_t)cx;
+        ys[0] = (uint8_t)cy;
 
-        bool ink = active_eraser ? false : (dark_bg ? (pm_rgb565_luma(active_color) < 128u) : (pm_rgb565_luma(active_color) < 235u));
-        int radius = ((int)active_brush * (int)c->view_w) / (int)((meta->width ? meta->width : 256u) * 2u);
-        int prev_px = map_x(c, meta, cx);
-        int prev_py = map_y(c, meta, cy);
-
-        if (num_pts == 1) {
-            draw_disc(c, meta, prev_px, prev_py, radius, ink, active_eraser, active_style);
-        } else {
+        if (num_pts >= 2) {
             int vx = pm_sp_decode_signed(&dec, step_mag, step_sign);
             int vy = pm_sp_decode_signed(&dec, step_mag, step_sign);
             cx = pm_clamp_u8(cx + vx);
             cy = pm_clamp_u8(cy + vy);
-            int px = map_x(c, meta, cx);
-            int py = map_y(c, meta, cy);
-            draw_thick_line(c, meta, prev_px, prev_py, px, py, radius, ink, active_eraser, active_style);
-            prev_px = px;
-            prev_py = py;
+            xs[1] = (uint8_t)cx;
+            ys[1] = (uint8_t)cy;
             for (int k = 2; k < num_pts; k++) {
                 int rx = pm_sp_decode_signed(&dec, step_mag, step_sign);
                 int ry = pm_sp_decode_signed(&dec, step_mag, step_sign);
@@ -789,16 +879,16 @@ static void render_stroke_pack(
                 int dy = (vy / 2) + ry;
                 cx = pm_clamp_u8(cx + dx);
                 cy = pm_clamp_u8(cy + dy);
-                px = map_x(c, meta, cx);
-                py = map_y(c, meta, cy);
-                draw_thick_line(c, meta, prev_px, prev_py, px, py, radius, ink, active_eraser, active_style);
-                prev_px = px;
-                prev_py = py;
+                xs[k] = (uint8_t)cx;
+                ys[k] = (uint8_t)cy;
                 vx = dx;
                 vy = dy;
             }
         }
-        (void)active_smooth;
+        draw_stroke_points(
+            c, meta, xs, ys, (uint16_t)num_pts,
+            active_color, active_brush, active_eraser, active_smooth, active_style, dark_bg
+        );
         last_x = cx;
         last_y = cy;
     }

@@ -94,20 +94,28 @@ void PictoMeshApplet::onRender(bool /*full*/)
         return;
     }
 
-    /* 1. Left 122x122: Blit 1-bit offscreen canvas framebuffer */
-    const uint16_t max_y = (height() < PM_CANVAS_H) ? height() : PM_CANVAS_H;
-    const uint16_t max_x = (width()  < PM_CANVAS_W) ? width()  : PM_CANVAS_W;
-    for (uint16_t y = 0; y < max_y; y++) {
-        const uint8_t *row = canvas->fb + (uint32_t)y * PM_CANVAS_ROW_BYTES;
-        for (uint16_t x = 0; x < max_x; x++) {
-            if ((row[x >> 3] & (uint8_t)(0x80u >> (x & 7u))) != 0) {
-                drawPixel(x, y, BLACK);
+    /* 1. Left 122x122: Gate flagged sensitive media on non-DM channels, else blit 1-bit framebuffer */
+    if (info.is_sensitive && !info.is_direct) {
+        drawRect(4, 4, PM_CANVAS_W - 8, PM_CANVAS_H - 8, BLACK);
+        setFont(fontMedium);
+        printAt(PM_CANVAS_W / 2, PM_CANVAS_H / 2 - 8, "NSFW", CENTER, MIDDLE);
+        setFont(fontSmall);
+        printAt(PM_CANVAS_W / 2, PM_CANVAS_H / 2 + 10, "View in app", CENTER, MIDDLE);
+    } else {
+        const uint16_t max_y = (height() < PM_CANVAS_H) ? height() : PM_CANVAS_H;
+        const uint16_t max_x = (width()  < PM_CANVAS_W) ? width()  : PM_CANVAS_W;
+        for (uint16_t y = 0; y < max_y; y++) {
+            const uint8_t *row = canvas->fb + (uint32_t)y * PM_CANVAS_ROW_BYTES;
+            for (uint16_t x = 0; x < max_x; x++) {
+                if ((row[x >> 3] & (uint8_t)(0x80u >> (x & 7u))) != 0) {
+                    drawPixel(x, y, BLACK);
+                }
             }
         }
-    }
 
-    /* Thin frame around rendered aspect viewport */
-    drawRect(canvas->view_x0, canvas->view_y0, canvas->view_w, canvas->view_h, BLACK);
+        /* Thin frame around rendered aspect viewport */
+        drawRect(canvas->view_x0, canvas->view_y0, canvas->view_w, canvas->view_h, BLACK);
+    }
 
     /* 2. Vertical divider at x = 123 */
     drawLine(123, 0, 123, height() - 1, BLACK);

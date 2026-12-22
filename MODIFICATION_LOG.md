@@ -1,7 +1,7 @@
 # Meshtastic Stock Firmware Modification Log
 
 > **Upstream Base:** `meshtastic/firmware` `v2.7.26.54e0d8d` (`firmware/.meshtastic-upstream`)
-> **Snapshot Diffstat:** `14` stock files modified (`+917 / -486` lines) + `6` standalone overlay C++ files + `lib/bliphop_core/` C99 library
+> **Snapshot Diffstat:** `17` stock files modified + `6` standalone overlay C++ files + `lib/bliphop_core/` C99 library
 > **Related Docs:** [PORTING_AND_HAZARDS.md](./PORTING_AND_HAZARDS.md) Â· [README.md](./README.md) Â· [docs/features/custom_firmware.md](../../docs/features/custom_firmware.md)
 
 This log tracks every modification made to stock Meshtastic firmware, why it exists, whether it is automatically applied by [`tools/install_into_meshtastic.ps1`](./tools/install_into_meshtastic.ps1) or requires manual re-application when rebasing onto a newer Meshtastic release, and which changes are candidates for upstreaming to `meshtastic/firmware`.
@@ -31,8 +31,10 @@ Files fall into three buckets:
 | 11 | `src/graphics/niche/InkHUD/Applets/User/Positions/PositionsApplet.{h,cpp}` | InkHUD power/UX | **Overlay-mirrored** | MeshPocket InkHUD | `+11 / -2` |
 | 12 | `src/graphics/niche/InkHUD/Applets/System/BatteryIcon/BatteryIconApplet.{h,cpp}` | InkHUD power/UX | **Overlay-mirrored** | MeshPocket InkHUD | `+33 / -2` |
 | 13 | `src/graphics/niche/InkHUD/Applets/System/Logo/LogoApplet.cpp` | Branding | **Overlay-mirrored** | MeshPocket InkHUD | `+42 / -16` |
+| 14 | `src/graphics/niche/InkHUD/AppletFont.cpp` | InkHUD inline emojis | **Overlay-mirrored** | MeshPocket InkHUD (`#ifdef USE_PICTOMESH`) | `+25 / -0` |
+| 15 | `src/graphics/niche/InkHUD/Applet.{h,cpp}` | InkHUD inline emojis | **Overlay-mirrored** | MeshPocket InkHUD (`#ifdef USE_PICTOMESH`) | `+152 / -8` |
 
-*(Count totals `14` stock files when `.h` and `.cpp` pairs are counted individually.)*
+*(Count totals `17` stock files when `.h` and `.cpp` pairs are counted individually.)*
 
 ---
 
@@ -93,8 +95,15 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
 #### 6. `src/graphics/niche/InkHUD/Applets/System/Logo/LogoApplet.cpp` & `userPrefs.jsonc`
 - **Problem:** Stock `LogoApplet` only rendered `USERPREFS_OEM_IMAGE_DATA` during the first `10 s` of boot, falling back to the stock Meshtastic logo on shutdown/reboot screens.
 - **Modification:**
-  - Set `USERPREFS_OEM_TEXT = "BlipHop"` and Signal Buddy `56 Ã— 64` XBM bitmap in [`meshtastic_overlay/userPrefs.pictomesh.json`](./meshtastic_overlay/userPrefs.pictomesh.json).
+  - Set `USERPREFS_OEM_TEXT = "BlipHop"` and Signal Buddy `56 × 64` XBM bitmap in [`meshtastic_overlay/userPrefs.pictomesh.json`](./meshtastic_overlay/userPrefs.pictomesh.json).
   - Updated `LogoApplet::onRender()` to render the Signal Buddy logo on **shutdown and reboot screens as well**, printing `"BlipHop"` on boot (`< 10 s` uptime) and `textTitle` (e.g., `"Shutting Down..."` or node short name like `owlB`) on shutdown.
+
+#### 7. `src/graphics/niche/InkHUD/AppletFont.cpp` & `Applet.{h,cpp}` (Inline Monochrome Emojis)
+- **Problem:** Stock InkHUD maps every non-extended-ASCII UTF-8 character (including all emojis in regular Meshtastic messages, tapbacks, and node short names) to `0x1A` (`SUB`), causing emoji messages to render blank/garbled and emoji short names (e.g. `🖍️`) to fall back to the last 4 hex digits of the node ID.
+- **Modification (all `#ifdef USE_PICTOMESH` guarded, zero heap allocation):**
+  - `AppletFont::decodeUTF8()` looks up multi-byte UTF-8 scalars in `pm_emoji_lookup()` (`190` unique `12×12` sprites + `71` semantic aliases = **`261` recognized non-compound emojis**), silently drops `U+FE0E`/`U+FE0F` and Fitzpatrick skin-tone modifiers (`U+1F3FB..U+1F3FF`), and emits a **7-bit-clean, idempotent 2-byte escape token** (`0x1C..0x1F` + `0x30..0x6F`) that never collides with NUL, spaces, newlines, `0x1A` (`SUB`), or extended ASCII—surviving double `parse()` calls (e.g. `NotificationApplet`).
+  - `Applet::{measureTextWithEmojis, printTextWithEmojis, drawEmojiGlyph}` intercept `printAt()`, `getTextWidth()`, and `printWrapped()` (including long-word fallback splitting), vertically centering `12×12` sprites against the active `AppletFont` line box and blitting via `drawPixel(..., textcolor)` so crop (`getWrappedTextHeight`), rotation, and inverted white-on-black notification banners all work automatically across every InkHUD applet with zero per-applet edits.
+  - `Applet::parseShortName()` guards against empty parsed strings and now renders supported emoji short names directly.
 
 ---
 
@@ -122,7 +131,7 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
 
 ### D. New Standalone Files (Zero Stock File Edits)
 
-- **`lib/bliphop_core/`** â€” Portable zero-`malloc` C99 core: `pm_types.h`, `pm_wire.{h,c}`, `pm_inflate.{h,c}`, `pm_reasm.{h,c}`, `pm_jbig.{h,c}`, `pm_render.{h,c}`, `pm_basemap.{h,c}`, `pm_wall.{h,c}`, `pm_font5x7.h`, `pm_stamps_24x24.h`.
+- **`lib/bliphop_core/`** — Portable zero-`malloc` C99 core: `pm_types.h`, `pm_wire.{h,c}`, `pm_inflate.{h,c}`, `pm_reasm.{h,c}`, `pm_jbig.{h,c}`, `pm_emoji.{h,c}`, `pm_emoji_12x12_data.h`, `pm_render.{h,c}`, `pm_basemap.{h,c}`, `pm_wall.{h,c}`, `pm_font5x7.h`, `pm_stamps_24x24.h`.
 - **`src/modules/PictoMeshModule.{h,cpp}`** â€” Passive BlipHop `PRIVATE_APP` receiver + local `EXT_CONTROL` RPCs (capabilities query with `kCapDoodleWall = 0x20`, zero-reboot preset quick-switch, RAM preset scanner + quiet probe, passive airspace survey dump, on-demand `PMBM` v1 basemap storage). All large buffers (~25 KB) live in static `.bss`; sleeps indefinitely (`INT32_MAX`) when idle.
 - **`src/modules/DoodleWallModule.{h,cpp}`** â€” Board-agnostic public guestbook repeater activating on channels named `BlipHopWall`, `BlipWall`, `BHWall`, or `DoodleWall`. Enforces `1â€“4` packet ink-well cap, 2-segment FIFO LittleFS ring (`48 KB` nRF52 / `256 KB` ESP32), `hop_limit = 0` paced swap replies (`K = 2`), loop-proof `PM_FLAG_HAS_ORIG_SENDER` tagging. Buffers (~6.5 KB) live in static `.bss`; sleeps indefinitely (`INT32_MAX`) when idle.
 - **`src/graphics/niche/InkHUD/Applets/User/PictoMeshApplet.{h,cpp}`** â€” `250 Ã— 122` e-ink BlipHop drawing/photo viewer. Event-driven via `notifyNewPacket()` with `INT32_MAX` idle sleep (zero idle CPU wakeups), `2 s` mid-stream debounce, immediate completion render, and full refresh every `8` partial updates.
@@ -130,6 +139,12 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
 ---
 
 ## 3. Chronological Changelog
+
+### 2026-12-21 — Inline 12×12 Monochrome E-Ink Emoji Rendering (`pm_emoji` + InkHUD)
+- **`tools/generate_emojis.py` & `lib/bliphop_core/{include/pm_emoji.h, src/pm_emoji.c, src/pm_emoji_12x12_data.h}`:** Added a tightly bit-packed `12×12` 1-bit monochrome emoji atlas covering **190 unique sprites + 71 semantic aliases = 261 non-compound emojis** (`4,084 B` `.rodata` tables; **`4,646 B` total Flash**, **`0 B` RAM** on Cortex-M4F), generated from `seguiemj.ttf` outlines plus 14 hand-tuned hero sprites (`☀️ ☁️ ☃️ ❤️ 🔥 🍑 ❄️ 🌧️ ⛈️ 📡 🔋 🦉 🖍️ 😍`).
+- **`lib/bliphop_core/src/pm_render.c`:** Wired inline UTF-8 emoji rendering (with scaling, Q14 rotation, and two-pass contrast halos) into BlipHop `OP_TEXT`.
+- **`meshtastic_overlay/src/graphics/niche/InkHUD/{AppletFont.cpp, Applet.h, Applet.cpp}`:** Wired 7-bit-clean idempotent 2-byte inline emoji tokens into InkHUD's central text measurement & drawing pipeline so all regular Meshtastic messages, tapbacks, notifications, and emoji node names render inline with zero per-applet edits and zero heap allocation.
+- **Verification:** `test_bliphop_core.c` (`-std=c99 -Wall -Wextra -Werror`) all green + `heltec-mesh-pocket-5000-inkhud` clean build (`RAM 53.8%` `133,892 B`, `Flash 86.6%` `706,032 B`, `109 KB` Flash free).
 
 ### 2026-12-17 â€” Proposal A RAM-Only Burst Hopping (`FW_CAP_BURST_HOP = 0x80`)
 - **`PictoMeshModule.{h,cpp}`:** Added autonomous RAM-only burst-hopping state machine (`0x0D`/`0x0E` OTA `OFFER/PING/DONE`/`ACK/DECLINE/PONG`, `0x80`/`0x8D`/`0x8E`/`0x8F` local RPCs), ~2 ms/slot pre-offer instant RSSI sniff across clean candidates, PKI/private-channel auth gate, ignored-peer check, `>= 5 s` cooldown & `<= 30%` 60 s duty cap, glare tie-breaker, rolling idle + hard watchdogs, and zero flash writes.
@@ -186,7 +201,7 @@ When rebasing `firmware/.meshtastic-upstream` onto a newer Meshtastic tag:
      variants/nrf52840/heltec_mesh_pocket/platformio.ini > upstream-hooks.patch
    ```
 2. Check out the new upstream Meshtastic tag in `firmware/.meshtastic-upstream`.
-3. Run `.\tools\install_into_meshtastic.ps1 -MeshtasticDir .\firmware\.meshtastic-upstream` to reinstall `lib/bliphop_core/`, all overlay files (`MapApplet`, `PositionsApplet`, `BatteryIconApplet`, `LogoApplet`, `PictoMeshApplet`, `PictoMeshModule`, `DoodleWallModule`), and `userPrefs.jsonc`.
+3. Run `.\tools\install_into_meshtastic.ps1 -MeshtasticDir .\firmware\.meshtastic-upstream` to reinstall `lib/bliphop_core/`, all overlay files (`AppletFont`, `Applet`, `MapApplet`, `PositionsApplet`, `BatteryIconApplet`, `LogoApplet`, `PictoMeshApplet`, `PictoMeshModule`, `DoodleWallModule`), and `userPrefs.jsonc`.
 4. Re-apply `upstream-hooks.patch` (resolving any context shifts, and checking whether upstream has already fixed the `NRF52Bluetooth.cpp` / `Power.cpp` bugs).
-5. Review InkHUD upstream diffs against our mirrored `MapApplet`, `PositionsApplet`, `BatteryIconApplet`, and `LogoApplet` files for any API changes.
+5. Review InkHUD upstream diffs against our mirrored `AppletFont`, `Applet`, `MapApplet`, `PositionsApplet`, `BatteryIconApplet`, and `LogoApplet` files for any API changes.
 6. Build and verify both targets (`heltec-mesh-pocket-5000-inkhud` and `tracker-t1000-e` via `build_wall_any_board.ps1`), stage fresh `.uf2` and `-ota.zip` files into `dist/`, and add a new entry to Â§3 above.

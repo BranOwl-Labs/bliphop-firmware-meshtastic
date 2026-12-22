@@ -20,11 +20,12 @@ static void raster_cov_set(uint8_t *cov, uint16_t off) {
     cov[off >> 3] |= (uint8_t)(1u << (off & 7u));
 }
 
-static void raster_pool_reset(pm_raster_pool_t *rp, int8_t owner_slot, uint8_t raster_id) {
+static void raster_pool_reset(pm_raster_pool_t *rp, int8_t owner_slot, uint8_t raster_id, uint8_t frame_index) {
     memset(rp, 0, sizeof(*rp));
     rp->in_use = true;
     rp->owner_slot = owner_slot;
     rp->raster_id = raster_id;
+    rp->frame_index = frame_index;
 }
 
 static void raster_write_range(
@@ -368,18 +369,28 @@ pm_ingest_result_t pm_reasm_ingest(
                         slot, env.seq, tlv_idx, tlv.opcode,
                         tlv.data, hdr_len, active_color565, active_brush_style, cur_frame
                     );
-                    /* F5: Only reset/claim the shared Mini-JBIG raster pool for valid Mini-JBIG headers
-                     * within budget so an undisplayable/oversized photo never destroys an active photo! */
+                    /* F5 + Multi-frame P-frame guard:
+                     * Only claim the shared Mini-JBIG raster pool for valid Mini-JBIG headers within
+                     * budget, and NEVER allow a later animation frame (cur_frame > 0, e.g. P-frame
+                     * rasterId = 1..3) to overwrite Frame 0's I-frame already held for this slot! */
                     if (rh.codec == PM_RASTER_CODEC_MINI_JBIG) {
                         pm_raster_pool_t *rp = &r->raster;
-                        if (rh.total_bytes > PM_RASTER_BUF_BYTES) {
+                        bool same_slot_has_frame0 = rp->in_use &&
+                            rp->owner_slot == slot_idx &&
+                            rp->frame_index == 0u &&
+                            rp->raster_id != rh.raster_id;
+                        if (cur_frame > 0u && same_slot_has_frame0) {
+                            /* Keep Frame 0 I-frame intact for static InkHUD display */
+                        } else if (rh.total_bytes > PM_RASTER_BUF_BYTES) {
                             /* Too large for nRF52 static buffer: do NOT clobber another slot's photo */
                             if (rp->in_use && rp->owner_slot == slot_idx && rp->raster_id == rh.raster_id) {
                                 rp->too_large = true;
                             }
                         } else {
                             if (!rp->in_use || rp->owner_slot != slot_idx || rp->raster_id != rh.raster_id) {
-                                raster_pool_reset(rp, slot_idx, rh.raster_id);
+                                raster_pool_reset(rp, slot_idx, rh.raster_id, cur_frame);
+                            } else if (cur_frame < rp->frame_index) {
+                                rp->frame_index = cur_frame;
                             }
                             rp->header = rh;
                             rp->header_received = true;
@@ -400,11 +411,16 @@ pm_ingest_result_t pm_reasm_ingest(
                 uint16_t clen = 0;
                 if (pm_decode_raster_chunk(tlv.data, tlv.len, &rid, &off, &cbytes, &clen) == PM_OK) {
                     pm_raster_pool_t *rp = &r->raster;
-                    /* F5: Do not clobber another slot's already-complete Mini-JBIG raster with early chunks */
+                    /* F5 + Multi-frame P-frame guard:
+                     * Do not clobber another slot's already-complete Mini-JBIG raster with early chunks.
+                     * Within the same slot, Frame 0's rasterId (0) takes priority over higher animation
+                     * rasterIds so even reverse-order arrival assembles Frame 0 cleanly! */
                     bool other_slot_ready = rp->in_use && rp->owner_slot != slot_idx &&
                         pm_reasm_raster_ready(r, rp->owner_slot, rp->raster_id);
-                    if ((!rp->in_use || rp->owner_slot != slot_idx) && !other_slot_ready) {
-                        raster_pool_reset(rp, slot_idx, rid);
+                    bool reclaim_for_lower_id = rp->in_use && rp->owner_slot == slot_idx &&
+                        rid < rp->raster_id && cur_frame == 0u;
+                    if (((!rp->in_use || rp->owner_slot != slot_idx) && !other_slot_ready) || reclaim_for_lower_id) {
+                        raster_pool_reset(rp, slot_idx, rid, cur_frame);
                     }
                     if (rp->in_use && rp->owner_slot == slot_idx && rp->raster_id == rid) {
                         bool was_ready = pm_reasm_raster_ready(r, slot_idx, rid);

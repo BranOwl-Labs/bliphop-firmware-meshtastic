@@ -16,8 +16,9 @@
 extern "C" {
 #endif
 
-#define PM_JBIG_MAGIC 0x4Cu /* 'L' */
-#define PM_JBIG_ALGO  2u
+#define PM_JBIG_MAGIC       0x4Cu /* 'L' */
+#define PM_JBIG_ALGO        2u    /* Spatial I-frame */
+#define PM_JBIG_ALGO_PFRAME 3u    /* Temporal P-frame */
 
 /**
  * Parses and validates the Mini-JBIG header without decoding pixel data.
@@ -44,6 +45,20 @@ pm_status_t pm_jbig_parse_header(
 pm_status_t pm_jbig_decode(
     const uint8_t *wire,
     size_t wire_len,
+    pm_scratch_t *scratch,
+    pm_jbig_info_t *info_out
+);
+
+/**
+ * Decodes a Mini-JBIG Temporal P-Frame (algo = 3) into [scratch] using an already-decoded
+ * reference frame in [ref_scratch] / [ref_info] of matching (width, height, bpp).
+ * Supports both lossless and Tidy 8x8 Tile-Skip (use_tile_skip = 1) streams with zero malloc.
+ */
+pm_status_t pm_jbig_decode_pframe(
+    const uint8_t *wire,
+    size_t wire_len,
+    const pm_scratch_t *ref_scratch,
+    const pm_jbig_info_t *ref_info,
     pm_scratch_t *scratch,
     pm_jbig_info_t *info_out
 );

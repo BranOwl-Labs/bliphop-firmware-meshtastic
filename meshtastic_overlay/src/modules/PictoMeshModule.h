@@ -39,6 +39,7 @@ class PictoMeshModule : public SinglePortModule, private concurrency::OSThread
         bool     is_complete;
         bool     is_canceled;
         bool     is_direct;
+        bool     is_sensitive;
         bool     has_audio;
         uint16_t audio_duration_ms;
         bool     has_transcript;

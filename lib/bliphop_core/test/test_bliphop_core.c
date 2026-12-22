@@ -17,6 +17,8 @@
 #include "pm_wire.h"
 #include "pm_reasm.h"
 #include "pm_jbig.h"
+#include "pm_jbig_enc.h"
+#include "pm_emoji.h"
 #include "pm_render.h"
 
 #include <stdio.h>
@@ -31,6 +33,7 @@
 } while (0)
 
 static pm_scratch_t g_scratch;
+static pm_scratch_t g_ref_scratch;
 static pm_reasm_t   g_reasm;
 static pm_canvas_t  g_canvas;
 
@@ -104,6 +107,49 @@ static void verify_jbig_fixture(const char *bin_path, const char *idx_path, uint
            bin_path, exp_w, exp_h, exp_bpp, bin_len);
 
     free(bin);
+    free(idx);
+}
+
+static void verify_jbig_pframe_fixture(
+    const char *ref_bin_path,
+    const char *p_bin_path,
+    const char *exp_idx_path,
+    uint16_t exp_w,
+    uint16_t exp_h,
+    uint8_t exp_bpp
+) {
+    size_t rlen = 0, plen = 0, ilen = 0;
+    uint8_t *rbin = read_file_all(ref_bin_path, &rlen);
+    uint8_t *pbin = read_file_all(p_bin_path, &plen);
+    uint8_t *idx  = read_file_all(exp_idx_path, &ilen);
+
+    pm_jbig_info_t rinfo, pinfo;
+    CHECK(pm_jbig_decode(rbin, rlen, &g_ref_scratch, &rinfo) == PM_OK);
+    CHECK(!rinfo.is_temporal_pframe);
+
+    /* Standalone pm_jbig_decode must cleanly refuse algo=3 P-frames */
+    CHECK(pm_jbig_decode(pbin, plen, &g_scratch, &pinfo) == PM_ERR_UNSUPPORTED);
+
+    CHECK(pm_jbig_decode_pframe(pbin, plen, &g_ref_scratch, &rinfo, &g_scratch, &pinfo) == PM_OK);
+    CHECK(pinfo.is_temporal_pframe);
+    CHECK(pinfo.width == exp_w && pinfo.height == exp_h && pinfo.bpp == exp_bpp);
+    CHECK(ilen == (size_t)exp_w * (size_t)exp_h);
+
+    for (uint16_t y = 0; y < exp_h; y++) {
+        for (uint16_t x = 0; x < exp_w; x++) {
+            uint8_t got = pm_jbig_get_index(&g_scratch, &pinfo, x, y);
+            uint8_t exp = idx[(size_t)y * exp_w + x];
+            if (got != exp) {
+                fprintf(stderr, "FAIL P-frame %s mismatch at (%u,%u): got=%u exp=%u\n", p_bin_path, x, y, got, exp);
+                exit(1);
+            }
+        }
+    }
+    printf("[PASS] Mini-JBIG P-frame bit-exact parity: %s (%ux%u, %ubpp, tileSkip=%u, %zu B wire)\n",
+           p_bin_path, exp_w, exp_h, exp_bpp, pinfo.use_tile_skip ? 1u : 0u, plen);
+
+    free(rbin);
+    free(pbin);
     free(idx);
 }
 
@@ -237,15 +283,150 @@ static void test_adversarial_and_corner_cases(void) {
     printf("[PASS] Adversarial & corner-case hardening (C-1, C-2, C-4, C-16)\n");
 }
 
+static void test_emoji_atlas_and_op_text(void) {
+    CHECK(pm_emoji_glyph_count() == 190u);
+    CHECK(pm_emoji_alias_count() == 71u);
+
+    /* Canonical lookups (including user-requested additions & peach retention) */
+    int16_t g_grin     = pm_emoji_lookup(0x1F600u); /* 😀 */
+    int16_t g_joy      = pm_emoji_lookup(0x1F602u); /* 😂 */
+    int16_t g_heart    = pm_emoji_lookup(0x2764u);  /* ❤️ */
+    int16_t g_peach    = pm_emoji_lookup(0x1F351u); /* 🍑 */
+    int16_t g_apple    = pm_emoji_lookup(0x1F34Eu); /* 🍎 */
+    int16_t g_snowman  = pm_emoji_lookup(0x2603u);  /* ☃️ */
+    int16_t g_moonface = pm_emoji_lookup(0x1F31Du); /* 🌝 */
+    int16_t g_crayon   = pm_emoji_lookup(0x1F58Du); /* 🖍️ */
+    int16_t g_owl      = pm_emoji_lookup(0x1F989u); /* 🦉 */
+    int16_t g_thumbsup = pm_emoji_lookup(0x1F44Du); /* 👍 */
+    CHECK(g_grin >= 0 && g_joy >= 0 && g_heart >= 0);
+    CHECK(g_peach >= 0 && g_apple >= 0 && g_peach != g_apple);
+    CHECK(g_snowman >= 0 && g_moonface >= 0 && g_crayon >= 0 && g_owl >= 0 && g_thumbsup >= 0);
+
+    /* Alias collapses */
+    CHECK(pm_emoji_lookup(0x1F923u) == g_joy);      /* 🤣 -> 😂 */
+    CHECK(pm_emoji_lookup(0x1F496u) == g_heart);    /* 💖 -> ❤️ */
+    CHECK(pm_emoji_lookup(0x1F9E1u) == g_heart);    /* 🧡 -> ❤️ */
+    CHECK(pm_emoji_lookup(0x270Fu)  == g_crayon);   /* ✏️ -> 🖍️ */
+    CHECK(pm_emoji_lookup(0x26C4u)  == g_snowman);  /* ⛄ -> ☃️ */
+    CHECK(pm_emoji_lookup(0x1F3D4u) == pm_emoji_lookup(0x26F0u)); /* 🏔️ -> ⛰️ */
+
+    /* Explicitly excluded flags & non-emoji codepoints */
+    CHECK(pm_emoji_lookup(0x1F3F4u) == -1); /* 🏴 excluded */
+    CHECK(pm_emoji_lookup(0x1F3F3u) == -1); /* 🏳️ excluded */
+    CHECK(pm_emoji_lookup(0x1F38Cu) == -1); /* 🎌 excluded */
+    CHECK(pm_emoji_lookup('A') == -1);
+    CHECK(pm_emoji_lookup(0x0000u) == -1);
+
+    /* Modifiers silently stripped */
+    CHECK(pm_emoji_is_ignorable_modifier(0xFE0Eu));
+    CHECK(pm_emoji_is_ignorable_modifier(0xFE0Fu));
+    CHECK(pm_emoji_is_ignorable_modifier(0x1F3FBu));
+    CHECK(pm_emoji_is_ignorable_modifier(0x1F3FFu));
+    CHECK(!pm_emoji_is_ignorable_modifier(0x1F600u));
+
+    /* Every single glyph has non-empty pixels and valid 7-bit-clean InkHUD escape token round-trip */
+    for (uint16_t g = 0; g < pm_emoji_glyph_count(); g++) {
+        uint8_t tok[2] = {0, 0};
+        CHECK(pm_emoji_encode_token((uint8_t)g, tok) == 2u);
+        CHECK(tok[0] >= PM_EMOJI_ESC_FIRST && tok[0] <= PM_EMOJI_ESC_LAST);
+        CHECK(tok[1] >= PM_EMOJI_ESC_BASE && tok[1] < 0x80u);
+        CHECK(tok[0] < 0x80u && tok[0] != 0x00u && tok[0] != 0x1Au && tok[0] != ' ' && tok[0] != '\n');
+        CHECK(tok[1] != 0x00u && tok[1] != 0x1Au && tok[1] != ' ' && tok[1] != '\n');
+        CHECK(pm_emoji_decode_token(tok[0], tok[1]) == (int16_t)g);
+
+        uint16_t px_count = 0;
+        for (uint8_t y = 0; y < PM_EMOJI_HEIGHT; y++) {
+            for (uint8_t x = 0; x < PM_EMOJI_WIDTH; x++) {
+                if (pm_emoji_get_pixel((uint8_t)g, x, y)) px_count++;
+            }
+        }
+        CHECK(px_count >= 12u && px_count <= 140u);
+    }
+    CHECK(pm_emoji_decode_token(0x1Eu, 0x20u) == -1);
+    CHECK(pm_emoji_decode_token('A', '0') == -1);
+
+    /* UTF-8 decoder safety (valid 1/3/4-byte + truncated sequence) */
+    const uint8_t sample_utf8[] = {
+        'H', 'i', ' ',
+        0xF0, 0x9F, 0x8D, 0x91,             /* 🍑 U+1F351 */
+        0xE2, 0x98, 0x83, 0xEF, 0xB8, 0x8F, /* ☃️ U+2603 + U+FE0F */
+        0xF0, 0x9F, 0x8C, 0x9D,             /* 🌝 U+1F31D */
+        0xF0, 0x9F, 0x91, 0x8D,             /* 👍 U+1F44D */
+        0xF0, 0x9F, 0x8F, 0xBD,             /* 🏽 U+1F3FD */
+        0xF0, 0x9F, 0xA4, 0xA3              /* 🤣 U+1F923 */
+    };
+    uint32_t cp = 0;
+    size_t pos = 0;
+    uint8_t n = pm_emoji_decode_utf8(sample_utf8 + pos, sizeof(sample_utf8) - pos, &cp);
+    CHECK(n == 1u && cp == 'H'); pos += n;
+    pos += 2; /* skip 'i', ' ' */
+    n = pm_emoji_decode_utf8(sample_utf8 + pos, sizeof(sample_utf8) - pos, &cp);
+    CHECK(n == 4u && cp == 0x1F351u); pos += n;
+    n = pm_emoji_decode_utf8(sample_utf8 + pos, sizeof(sample_utf8) - pos, &cp);
+    CHECK(n == 3u && cp == 0x2603u); pos += n;
+    n = pm_emoji_decode_utf8(sample_utf8 + pos, sizeof(sample_utf8) - pos, &cp);
+    CHECK(n == 3u && cp == 0xFE0Fu && pm_emoji_is_ignorable_modifier(cp)); pos += n;
+    n = pm_emoji_decode_utf8(sample_utf8 + pos, sizeof(sample_utf8) - pos, &cp);
+    CHECK(n == 4u && cp == 0x1F31Du); pos += n;
+    /* Truncated 4-byte lead must consume 1 byte cleanly without OOB */
+    const uint8_t trunc_utf8[] = { 0xF0, 0x9F };
+    CHECK(pm_emoji_decode_utf8(trunc_utf8, sizeof(trunc_utf8), &cp) == 1u && cp == 0xFFFDu);
+
+    /* End-to-end OP_TEXT packet with inline emojis rendered to 122x122 1-bit canvas */
+    pm_reasm_init(&g_reasm);
+    uint8_t pkt[96];
+    size_t idx = 0;
+    pkt[idx++] = 'P'; pkt[idx++] = 'M';
+    pkt[idx++] = 0x40; /* v1, CANVAS_DATA */
+    pkt[idx++] = 0x00; pkt[idx++] = 0x77; /* msgId */
+    pkt[idx++] = 0x00; pkt[idx++] = 0x01; /* seq=0, total=1 */
+    /* TLV 1: OP_CANVAS_META (0x01), len=2, 256x256 plain white */
+    pkt[idx++] = PM_OP_CANVAS_META; pkt[idx++] = 2u; pkt[idx++] = 0x00; pkt[idx++] = 0x00;
+    /* TLV 2: OP_TEXT (0x04), flags=0x00, x=16, y=128, fontSize=4, text=sample_utf8 */
+    pkt[idx++] = PM_OP_TEXT;
+    pkt[idx++] = (uint8_t)(4u + sizeof(sample_utf8));
+    pkt[idx++] = 0x00; /* flags */
+    pkt[idx++] = 16u;  /* x */
+    pkt[idx++] = 128u; /* y */
+    pkt[idx++] = 4u;   /* font_size */
+    memcpy(pkt + idx, sample_utf8, sizeof(sample_utf8));
+    idx += sizeof(sample_utf8);
+
+    pm_ingest_result_t ir = pm_reasm_ingest(&g_reasm, &g_scratch, pkt, idx, 0x33333333u, 0, false, 500);
+    CHECK(ir.status == PM_OK && ir.is_complete);
+    const pm_reasm_slot_t *slot = pm_reasm_latest(&g_reasm);
+    CHECK(slot != NULL);
+    CHECK(pm_render_slot(&g_reasm, g_reasm.latest_slot, 0u, &g_scratch, &g_canvas) == PM_OK);
+
+    uint32_t ink_px = 0;
+    for (uint8_t y = 0; y < PM_CANVAS_H; y++) {
+        for (uint8_t x = 0; x < PM_CANVAS_W; x++) {
+            if (pm_canvas_get_pixel(&g_canvas, x, y)) ink_px++;
+        }
+    }
+    CHECK(ink_px > 120u);
+    write_canvas_pbm("out_emoji_text.pbm", &g_canvas);
+
+    printf("[PASS] Emoji atlas (190 glyphs + 71 aliases = 261) & OP_TEXT inline render (ink=%u px)\n", ink_px);
+}
+
 int main(void) {
     test_static_ram_budget();
     test_adversarial_and_corner_cases();
+    test_emoji_atlas_and_op_text();
 
     verify_jbig_fixture("fixtures/raw_jbig_thermal_128.bin", "fixtures/raw_jbig_thermal_128.idx", 128, 128, 1);
     verify_jbig_fixture("fixtures/raw_jbig_gameboy_128.bin", "fixtures/raw_jbig_gameboy_128.idx", 128, 128, 2);
     verify_jbig_fixture("fixtures/raw_jbig_8color_96.bin",   "fixtures/raw_jbig_8color_96.idx",    96,  96, 3);
     verify_jbig_fixture("fixtures/raw_jbig_thermal_256.bin", "fixtures/raw_jbig_thermal_256.idx", 256, 256, 1);
     verify_jbig_fixture("fixtures/raw_jbig_odd_127x113.bin", "fixtures/raw_jbig_odd_127x113.idx", 127, 113, 2);
+    verify_jbig_fixture("fixtures/raw_jbig_cyanotype_128.bin", "fixtures/raw_jbig_cyanotype_128.idx", 128, 128, 2);
+    verify_jbig_pframe_fixture(
+        "fixtures/raw_jbig_gameboy_128.bin",
+        "fixtures/raw_jbig_pframe_128.bin",
+        "fixtures/raw_jbig_pframe_128.idx",
+        128, 128, 2
+    );
 
     verify_packet_bundle("fixtures/doodle_text_stamps.pmbin",     "out_doodle.pbm",       "Alice", false, false, NULL);
     verify_packet_bundle("fixtures/dark_slate_multipkt.pmbin",    "out_dark_slate.pbm",   "Bob",   true,  false, NULL);
@@ -255,6 +436,68 @@ int main(void) {
     verify_packet_bundle("fixtures/jbig_thermal_256.pmbin",       "out_thermal_256.pbm",  "Fay",   false, false, NULL);
     verify_packet_bundle("fixtures/placeholders_voice_photo.pmbin","out_placeholder.pbm", "Gus",   false, true,  "Meet at the ridge at 5pm!");
     verify_packet_bundle("fixtures/flipbook_2frame.pmbin",        "out_flipbook.pbm",     "Hana",  false, false, NULL);
+
+    /* Multi-frame Retro Film P-frame animation: Frame 0 I-frame must stay intact in FWD and REV order! */
+    verify_packet_bundle("fixtures/jbig_anim_pframe.pmbin",       "out_anim_pframe.pbm",  "Iris",  false, false, NULL);
+    verify_packet_bundle("fixtures/jbig_anim_pframe.pmbin",       "out_anim_pframe_r.pbm","Iris",  true,  false, NULL);
+    {
+        const pm_reasm_slot_t *s = pm_reasm_latest(&g_reasm);
+        CHECK(s != NULL && s->meta.has_canvas_style && s->meta.canvas_style_code == 2u && s->meta.overlay_outline);
+        CHECK(g_reasm.raster.in_use && g_reasm.raster.raster_id == 0u && g_reasm.raster.frame_index == 0u);
+    }
+
+    /* Bonus preset ID 8 (Cyanotype) + compactLevel = 2 + CANVAS_META style flags */
+    verify_packet_bundle("fixtures/jbig_bonus_cyanotype_128.pmbin","out_cyanotype.pbm",   "Jude",  false, false, NULL);
+    {
+        const pm_reasm_slot_t *s = pm_reasm_latest(&g_reasm);
+        CHECK(s != NULL && s->meta.has_canvas_style && s->meta.canvas_style_code == 9u &&
+              s->meta.overlay_mode_code == 1u && !s->meta.overlay_outline && !s->meta.is_sensitive);
+        CHECK(g_reasm.raster.header.compact_level == 2u);
+    }
+
+    /* OP_STROKE_PACK (0x0B) + OP_FILL (0x0C) + CANVAS_META isSensitive bit 5 */
+    verify_packet_bundle("fixtures/stroke_pack_and_fill.pmbin",   "out_stroke_pack.pbm",  "Kai",   false, false, NULL);
+    {
+        const pm_reasm_slot_t *s = pm_reasm_latest(&g_reasm);
+        CHECK(s != NULL && s->meta.is_sensitive);
+    }
+
+    /* Mini-JBIG spatial encoder + 2D Retro Film ditherer bit-exact round-trip */
+    {
+        static pm_jbig_enc_scratch_t enc_scratch;
+        static uint16_t src_img[128u * 96u];
+        static uint8_t  idx_buf[128u * 96u];
+        static uint8_t  wire_buf[4096];
+        for (uint16_t y = 0u; y < 96u; y++) {
+            for (uint16_t x = 0u; x < 128u; x++) {
+                uint8_t r = (uint8_t)(x * 2u);
+                uint8_t g = (uint8_t)(y * 2u);
+                uint8_t b = (uint8_t)((x + y) & 0xFFu);
+                src_img[(uint32_t)y * 128u + x] = (uint16_t)(((uint16_t)(r >> 3) << 11) | ((uint16_t)(g >> 2) << 5) | (b >> 3));
+            }
+        }
+        pm_film_style_t styles[4] = { PM_FILM_THERMAL, PM_FILM_POCKET_LCD, PM_FILM_AMBER_CRT, PM_FILM_CYANOTYPE };
+        for (int si = 0; si < 4; si++) {
+            pm_film_style_t st = styles[si];
+            uint8_t bpp = pm_film_bpp(st);
+            pm_retro_film_dither_rgb565(src_img, 128u, 96u, st, 128u, 96u, idx_buf);
+            size_t wlen = pm_jbig_encode_preset(
+                idx_buf, 128u, 96u, bpp, pm_film_is_bayer(st), pm_film_preset_id(st),
+                &enc_scratch, wire_buf, sizeof(wire_buf)
+            );
+            CHECK(wlen > 5u && wlen < sizeof(wire_buf));
+            pm_jbig_info_t info;
+            CHECK(pm_jbig_decode(wire_buf, wlen, &g_scratch, &info) == PM_OK);
+            CHECK(info.width == 128u && info.height == 96u && info.bpp == bpp);
+            for (uint16_t y = 0u; y < 96u; y++) {
+                for (uint16_t x = 0u; x < 128u; x++) {
+                    CHECK(pm_jbig_get_index(&g_scratch, &info, x, y) == idx_buf[(uint32_t)y * 128u + x]);
+                }
+            }
+            printf("[PASS] pm_jbig_encode_preset round-trip: %s (128x96 @%ubpp -> %zu B)\n",
+                   pm_film_name(st), bpp, wlen);
+        }
+    }
 
     printf("\nALL bliphop_core C99 TESTS PASSED!\n");
     return 0;

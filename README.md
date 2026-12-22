@@ -4,7 +4,8 @@ Static receive-and-render **BlipHop v1** support for the **Heltec MeshPocket Gen
 
 ## What Is Supported (v1 Static Display)
 
-* **Texts (`0x04 TEXT`, `0x22 AUDIO_TRANSCRIPT`):** Scaled crisp 5Ã—7 bitmap font (`1Ã—` / `2Ã—` / `3Ã—`), optional `rot256` rotation, UTF-8 control/Bidi sanitization, auto-contrast + 1 px halo over rasters and Meme style. Audio transcripts render in the right-hand sidebar.
+* **Texts (`0x04 TEXT`, `0x22 AUDIO_TRANSCRIPT`):** Scaled crisp 5×7 bitmap font (`1×` / `2×` / `3×`), optional `rot256` rotation, UTF-8 control/Bidi sanitization, auto-contrast + 1 px halo over rasters and Meme style, plus **inline `12×12` 1-bit monochrome emojis** (`pm_emoji`). Audio transcripts render in the right-hand sidebar.
+* **InkHUD Inline Monochrome Emojis (Regular Meshtastic Messages & Node Names):** Renders **261 non-compound emojis** (`190` tightly bit-packed `12×12` sprites + `71` semantic aliases; `4,646 B` Flash total, `0 B` RAM) across all InkHUD screens (`AllMessage`, `ThreadedMessage`, `DM`, `Notification` banners, `NodeList`, `Map`, and emoji short names like `🖍️`), silently stripping `U+FE0E`/`U+FE0F` and Fitzpatrick skin-tone modifiers (`U+1F3FB..U+1F3FF`).
 * **Vector Drawings (`0x01 CANVAS_META`, `0x02 STROKE_DELTA4`, `0x03 STROKE_ABS`, `0x24 BRUSH_STYLE`, `0x08 FRAME_BREAK`):** Thick-capsule strokes, integer quadratic BÃ©zier curve smoothing, eraser restoring the underlying background grid/theme, Sketch/Crayon 1-bit brush styles, and clean Frame-0 isolation for flipbooks.
 * **Stamps (`0x05 STAMP`):** All 24 built-in v1 stamps (`0..23` matching `StampCatalog.kt`) + unknown fallback pre-baked as `24 Ã— 24` 1-bit sprites in Flash (`1,800 B` `.rodata`, `0 B` RAM) with fixed-point inverse-affine scaling and rotation.
 * **Mini-JBIG Images (`0x06 RASTER_START`, `0x07 RASTER_CHUNK`, `0x09 RASTER_REF`, `codec = 2`):** Bit-exact 1/2/3-bit spatial Mini-JBIG decoder (`128Ã—128` 1/2/3-bit & `256Ã—256` 1-bit Thermal, plus Gray-code Plane-0 MSB fallback for oversized multi-bit images), 2Ã—2 Bayer dithering onto 1-bit E-Ink, and full 2D transform blitting.
@@ -26,7 +27,8 @@ Static receive-and-render **BlipHop v1** support for the **Heltec MeshPocket Gen
 
 * `lib/bliphop_core/` â€” Portable C99 library (PlatformIO compatible via `library.json`, zero Meshtastic/Arduino deps).
 * `meshtastic_overlay/` â€” Drop-in `PictoMeshModule.{h,cpp}` and InkHUD `PictoMeshApplet.{h,cpp}` for `meshtastic/firmware`.
-* `tools/generate_stamps.py` â€” Regenerates `src/pm_stamps_24x24.h` + `test/stamps_contact_sheet.pbm`.
+* `tools/generate_stamps.py` — Regenerates `src/pm_stamps_24x24.h` + `test/stamps_contact_sheet.pbm`.
+* `tools/generate_emojis.py` — Regenerates `src/pm_emoji_12x12_data.h` + `test/emoji_contact_sheet.pbm` (190 monochrome `12×12` sprites + 71 aliases).
 * `tools/install_into_meshtastic.ps1` â€” Copies `lib/bliphop_core` and `meshtastic_overlay` into a local `meshtastic/firmware` clone.
 * [PORTING_AND_HAZARDS.md](PORTING_AND_HAZARDS.md) â€” Explicit record of upstream touchpoints, `nRF52840` memory/concurrency hazards, rebase checklist, and porting notes for other Meshtastic devices.
 
@@ -40,7 +42,7 @@ Static receive-and-render **BlipHop v1** support for the **Heltec MeshPocket Gen
    ```powershell
    cd lib/bliphop_core/test
    gcc -std=c99 -Wall -Wextra -Werror -I../include -I../src `
-       ../src/pm_inflate.c ../src/pm_wire.c ../src/pm_reasm.c ../src/pm_jbig.c ../src/pm_render.c `
+       ../src/pm_inflate.c ../src/pm_wire.c ../src/pm_reasm.c ../src/pm_jbig.c ../src/pm_emoji.c ../src/pm_render.c `
        test_bliphop_core.c -o test_bliphop_core.exe
    .\test_bliphop_core.exe
    ```

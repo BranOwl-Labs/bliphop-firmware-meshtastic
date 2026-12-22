@@ -1,7 +1,7 @@
 {
   "name": "bliphop_core",
   "version": "1.0.0",
-  "description": "Zero-malloc C99 BlipHop v1 wire parser, reassembler, bit-packed Mini-JBIG decoder, Scribble Wall ring buffer, and 1-bit E-Ink canvas renderer",
+  "description": "Zero-malloc C99 BlipHop v1 wire parser, reassembler, bit-packed Mini-JBIG codec (decode + encode), 2D Retro Film ditherers, 12x12 emoji atlas, Scribble Wall ring buffer, and 1-bit E-Ink canvas renderer",
   "license": "MIT",
   "platforms": ["nordicnrf52", "esp32", "rp2040", "native"],
   "build": {

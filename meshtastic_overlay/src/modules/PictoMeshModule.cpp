@@ -2014,6 +2014,7 @@ const pm_canvas_t *PictoMeshModule::renderLatest(DisplaySummary *summary_out)
         summary_out->is_complete = pm_reasm_slot_is_complete(slot);
         summary_out->is_canceled = slot->is_canceled;
         summary_out->is_direct = slot->is_direct;
+        summary_out->is_sensitive = slot->meta.is_sensitive;
         summary_out->has_audio = slot->has_audio;
         summary_out->audio_duration_ms = slot->audio_duration_ms;
         summary_out->has_transcript = slot->has_transcript;

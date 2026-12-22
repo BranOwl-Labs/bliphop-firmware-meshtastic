@@ -34,6 +34,7 @@ typedef struct {
     bool     in_use;
     int8_t   owner_slot;        /* 0..PM_REASM_SLOTS-1 */
     uint8_t  raster_id;
+    uint8_t  frame_index;       /* Frame index (0..3); Frame 0 always takes priority */
     bool     header_received;
     bool     too_large;         /* true if total_bytes > PM_RASTER_BUF_BYTES */
     pm_raster_header_t header;

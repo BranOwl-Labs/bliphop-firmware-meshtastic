@@ -177,6 +177,7 @@ void pm_canvas_meta_defaults(pm_canvas_meta_t *meta) {
     meta->width = 256u;
     meta->height = 256u;
     meta->bg_style = PM_BG_PLAIN_WHITE;
+    meta->overlay_outline = true;
 }
 
 pm_status_t pm_decode_canvas_meta(const uint8_t *data, size_t len, pm_canvas_meta_t *out) {
@@ -242,6 +243,17 @@ pm_status_t pm_decode_canvas_meta(const uint8_t *data, size_t len, pm_canvas_met
         }
         pos += 4;
     }
+
+    if ((flags & 0x10u) != 0) {
+        if (pos >= len) return PM_ERR_TRUNCATED;
+        uint8_t packed = data[pos++];
+        out->has_canvas_style = true;
+        out->canvas_style_code = (uint8_t)((packed >> 3) & 0x1Fu);
+        out->overlay_mode_code = (uint8_t)((packed >> 1) & 0x03u);
+        out->overlay_outline = (packed & 0x01u) != 0;
+    }
+
+    out->is_sensitive = (flags & 0x20u) != 0;
 
     return PM_OK;
 }
@@ -430,6 +442,7 @@ static pm_status_t read_raster_transform(
     bool has_scale_y = (flags & 0x80u) != 0;
     hdr->flip_h = (flags & 0x40u) != 0;
     hdr->flip_v = (flags & 0x20u) != 0;
+    hdr->compact_level = (uint8_t)((flags >> 2) & 0x03u);
     hdr->center_x_fp4 = pm_read_be16s(data + offset + 1);
     hdr->center_y_fp4 = pm_read_be16s(data + offset + 3);
     hdr->scale_fp8 = clamp_scale_fp8(pm_read_be16(data + offset + 5));

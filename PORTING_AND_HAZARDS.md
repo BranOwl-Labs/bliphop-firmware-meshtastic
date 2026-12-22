@@ -34,9 +34,10 @@ Base upstream commit: `meshtastic/firmware` `v2.7.26.54e0d8d`. For the full chro
 | `src/graphics/niche/InkHUD/Applets/User/Positions/PositionsApplet.{h,cpp}` | Added `60 s` minimum map-refresh cooldown and removed `requestAutoshow()` on routine background `POSITION` packets (only refreshes when already foregrounded or when our own node moves `> 50 m`). | Stops busy ~80-node urban meshes from thrashing the e-ink boost converter all day and hijacking incoming drawings/messages. |
 | `src/graphics/niche/InkHUD/Applets/System/BatteryIcon/BatteryIconApplet.{h,cpp}` | Added `Â±2%` hysteresis (`>= 7%` drift from displayed 10% bucket) and a crisp `+` charging indicator when USB-C is charging. | Stops e-ink redraw flicker at 5% ADC noise boundaries and shows live charging status on screen. |
 | `src/graphics/niche/InkHUD/Applets/System/Logo/LogoApplet.cpp` | Renders `USERPREFS_OEM_IMAGE_DATA` (Signal Buddy logo) on **shutdown & reboot screens too**, showing `"BlipHop"` on boot (`< 10 s`) and `textTitle` (`"Shutting Down..."` / node short name like `owlB`) on shutdown. | Stock intentionally fell back to the Meshtastic logo after 10 s uptime. |
+| `src/graphics/niche/InkHUD/{AppletFont.cpp, Applet.h, Applet.cpp}` | Decodes **261 non-compound emojis** (`190` `12×12` sprites + `71` aliases via `pm_emoji`) into 7-bit-clean idempotent 2-byte tokens (`0x1C..0x1F` + `0x30..0x6F`), drops `U+FE0E`/`U+FE0F` & skin-tone modifiers, and measures/draws them inline in `printAt`, `getTextWidth`, and `printWrapped` (`0 B` heap). | Enables crisp monochrome emoji rendering across all regular Meshtastic messages, tapbacks, notifications, and node short names without touching individual applets. |
 
 ### D. New Standalone Files (Zero Stock Conflicts)
-* `lib/bliphop_core/` â€” `pm_types.h`, `pm_wire.{h,c}`, `pm_inflate.{h,c}`, `pm_reasm.{h,c}`, `pm_jbig.{h,c}`, `pm_render.{h,c}`, `pm_basemap.{h,c}`, `pm_wall.{h,c}`, `pm_font5x7.h`, `pm_stamps_24x24.h`.
+* `lib/bliphop_core/` — `pm_types.h`, `pm_wire.{h,c}`, `pm_inflate.{h,c}`, `pm_reasm.{h,c}`, `pm_jbig.{h,c}`, `pm_emoji.{h,c}`, `pm_emoji_12x12_data.h`, `pm_render.{h,c}`, `pm_basemap.{h,c}`, `pm_wall.{h,c}`, `pm_font5x7.h`, `pm_stamps_24x24.h`.
 * `src/modules/PictoMeshModule.{h,cpp}` â€” Passive BlipHop `PRIVATE_APP` receiver, local `EXT_CONTROL` RPCs (zero-reboot preset quick-switch, RAM preset scanner + probe, passive airspace survey, `PMBM` v1 vector basemap), `.bss` static buffers, `INT32_MAX` idle sleep.
 * `src/modules/DoodleWallModule.{h,cpp}` â€” Board-agnostic `BlipHopWall` public guestbook repeater (`1â€“4` pkt small ink well, 2-segment FIFO LittleFS ring, paced `hop_limit = 0` swap replies, `.bss` static buffers, `INT32_MAX` idle sleep).
 * `src/graphics/niche/InkHUD/Applets/User/PictoMeshApplet.{h,cpp}` â€” Event-driven (`INT32_MAX` idle sleep, 0 wakeups when idle) `250 Ã— 122` e-ink drawing viewer.
@@ -102,10 +103,10 @@ Do not relax these checks in `pm_wire.c` / `pm_reasm.c` / `PictoMeshModule.cpp`:
 * **Two-pass contrast halos:** When rendering stamps or text over a raster or grid, **never** draw the 1 px contrast halo (`!ink`) and foreground (`ink`) in the same pixel loopâ€”neighbor halo writes will overwrite adjacent solid foreground pixels into a hatched mess. Always run Pass 0 (all halo pixels) before Pass 1 (all foreground pixels).
 * **Multi-packet `FRAME_BREAK` ordering:** Do not rely on packet arrival order for flipbook frame state. `pm_reasm` stores `PM_OP_FRAME_BREAK` records in `slot->tlvs[]` sorted by `(seq, tlv_index)`, and `pm_render` tracks `cur_frame` during sorted replay so Frame 0 renders cleanly even if `seq = 1` arrives before `seq = 0`.
 
-### Hazard 9 â€” `nRF52840` Flash Headroom on Future Meshtastic Releases
+### Hazard 9 — `nRF52840` Flash Headroom on Future Meshtastic Releases
 Measured `bliphop_core` footprint on Cortex-M4F (`-mcpu=cortex_m4 -Os`):
-* **Flash (`.text` + `.rodata`):** **`20,067 B` (`19.60 KB`)** (plus ~3â€“5 KB for the C++ InkHUD module/applet glue).
-* **Static RAM:** **`22,890 B` (`22.35 KB`)**, `0 B` heap.
+* **Flash (`.text` + `.rodata`):** **`~24.7 KB`** (`20,067 B` core + `4,646 B` `pm_emoji` 261-emoji atlas, plus C++ InkHUD module/applet glue; full `heltec-mesh-pocket-5000-inkhud` image sits at **`86.6%` Flash / `109 KB` free**).
+* **Static RAM:** **`22,906 B` (`22.37 KB`)**, `0 B` heap (`pm_emoji` uses **`0 B` RAM**).
 
 If a future Meshtastic release pushes `heltec-mesh-pocket-*-inkhud` close to the `1 MB` Flash limit, reclaim 30â€“80 KB safely in `platformio.ini` `build_flags` by excluding unused modules:
 ```ini
@@ -146,7 +147,7 @@ Whenever you update BlipHop's wire protocol or rebase onto a new Meshtastic Beta
    cd lib/bliphop_core/test
    # Using gcc, clang, or `python -m ziglang cc`:
    gcc -std=c99 -Wall -Wextra -Werror -O2 -I../include -I../src `
-       ../src/pm_inflate.c ../src/pm_wire.c ../src/pm_reasm.c ../src/pm_jbig.c ../src/pm_render.c `
+       ../src/pm_inflate.c ../src/pm_wire.c ../src/pm_reasm.c ../src/pm_jbig.c ../src/pm_emoji.c ../src/pm_render.c `
        test_bliphop_core.c -o test_bliphop_core.exe
    .\test_bliphop_core.exe
    ```

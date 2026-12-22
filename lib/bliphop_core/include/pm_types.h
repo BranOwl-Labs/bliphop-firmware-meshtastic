@@ -29,6 +29,7 @@ extern "C" {
 #define PM_PKT_PROFILE              4u
 #define PM_PKT_PROFILE_REQ          5u
 #define PM_PKT_EXT_CONTROL          6u
+#define PM_PKT_OVERLAY_ROOM         7u
 
 #define PM_FLAG_DEFLATED            0x01u
 #define PM_FLAG_IS_DIRECT           0x02u
@@ -49,6 +50,7 @@ extern "C" {
 #define PM_OP_AUDIO_START           0x20u
 #define PM_OP_AUDIO_CHUNK           0x21u
 #define PM_OP_AUDIO_TRANSCRIPT      0x22u
+#define PM_OP_AUDIO_FX              0x23u
 #define PM_OP_BRUSH_STYLE           0x24u
 #define PM_OP_PLAIN_TEXT            0x28u
 
@@ -63,6 +65,7 @@ extern "C" {
 #define PM_RASTER_CODEC_WEBP        0u
 #define PM_RASTER_CODEC_COMPRESS_AI 1u
 #define PM_RASTER_CODEC_MINI_JBIG   2u
+#define PM_RASTER_CODEC_TINYLIC     3u
 
 #define PM_DELTA4_ESCAPE_BYTE       0x88u
 
@@ -161,6 +164,11 @@ typedef struct {
     uint8_t  profile_ver;
     bool     has_created_at;
     uint32_t created_at_sec;
+    bool     has_canvas_style;
+    uint8_t  canvas_style_code; /* 0..31 */
+    uint8_t  overlay_mode_code; /* 0..3 */
+    bool     overlay_outline;
+    bool     is_sensitive;      /* CANVAS_META metaFlags bit 5 (0x20) */
 } pm_canvas_meta_t;
 
 typedef struct {
@@ -173,6 +181,7 @@ typedef struct {
     uint8_t  rot256;
     bool     flip_h;
     bool     flip_v;
+    uint8_t  compact_level;/* rasterFlags[3..2] (0..3) */
     uint16_t total_bytes;
 } pm_raster_header_t;
 
@@ -182,7 +191,10 @@ typedef struct {
     uint8_t  bpp;               /* 1..3 */
     bool     is_ordered_bayer;
     bool     has_preset_palette;
-    bool     is_circle_masked;
+    bool     is_circle_masked;  /* algo == 2 (I-frame) flags[1] */
+    bool     is_temporal_pframe;/* algo == 3 (Temporal P-frame) */
+    bool     use_tile_skip;     /* algo == 3 (P-frame) flags[1] */
+    uint8_t  ref_raster_id;     /* algo == 3 reference rasterId */
     uint8_t  preset_id;
     uint8_t  palette_count;     /* 2..8 */
     uint16_t palette_rgb565[8]; /* RGB565 entries */
