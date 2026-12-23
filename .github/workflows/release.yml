@@ -1,0 +1,175 @@
+name: Build & Publish BlipHop Firmware Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.7.26-bliphop.1)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: firmware-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test-core:
+    name: C99 bliphop_core Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout bliphop-firmware-meshtastic
+        uses: actions/checkout@v4
+
+      - name: Compile and run test_bliphop_core.c
+        working-directory: lib/bliphop_core/test
+        run: |
+          gcc -std=c99 -Wall -Wextra -Werror \
+            -I../include -I../src \
+            ../src/pm_inflate.c ../src/pm_wire.c ../src/pm_reasm.c \
+            ../src/pm_jbig.c ../src/pm_jbig_enc.c ../src/pm_emoji.c ../src/pm_render.c \
+            test_bliphop_core.c -o test_bliphop_core
+          ./test_bliphop_core
+
+  build-and-release:
+    name: Build 4 nRF52840 Targets & Publish Release
+    needs: test-core
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout bliphop-firmware-meshtastic
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag & version
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+            PRE="${{ github.event.inputs.prerelease }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            PRE="false"
+          fi
+          VERSION="${TAG#v}"
+          UPSTREAM_COMMIT="$(tr -d ' \r\n' < UPSTREAM_MESHTASTIC_COMMIT)"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRE}" >> "$GITHUB_OUTPUT"
+          echo "upstream_commit=${UPSTREAM_COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "Tag: ${TAG} | Version: ${VERSION} | Upstream: ${UPSTREAM_COMMIT}"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ steps.meta.outputs.upstream_commit }}
+          restore-keys: |
+            pio-${{ runner.os }}-
+
+      - name: Install PlatformIO
+        run: |
+          python -m pip install --upgrade pip
+          pip install platformio
+
+      - name: Checkout pinned meshtastic/firmware
+        shell: bash
+        run: |
+          git init .meshtastic-upstream
+          git -C .meshtastic-upstream remote add origin https://github.com/meshtastic/firmware.git
+          git -C .meshtastic-upstream fetch --depth 1 origin "${{ steps.meta.outputs.upstream_commit }}"
+          git -C .meshtastic-upstream checkout FETCH_HEAD
+          git -C .meshtastic-upstream submodule update --init --recursive --depth 1
+
+      - name: Apply BlipHop core, overlay, and upstream hooks
+        run: python tools/apply_overlay.py .meshtastic-upstream
+
+      - name: Build Heltec MeshPocket 5000 (InkHUD)
+        shell: bash
+        run: |
+          (cd .meshtastic-upstream && pio run -e heltec-mesh-pocket-5000-inkhud)
+          mkdir -p dist/stage/heltec-mesh-pocket-5000-inkhud
+          cp .meshtastic-upstream/.pio/build/heltec-mesh-pocket-5000-inkhud/firmware-*.{zip,uf2} dist/stage/heltec-mesh-pocket-5000-inkhud/
+
+      - name: Build Heltec MeshPocket 10000 (InkHUD)
+        shell: bash
+        run: |
+          (cd .meshtastic-upstream && pio run -e heltec-mesh-pocket-10000-inkhud)
+          mkdir -p dist/stage/heltec-mesh-pocket-10000-inkhud
+          cp .meshtastic-upstream/.pio/build/heltec-mesh-pocket-10000-inkhud/firmware-*.{zip,uf2} dist/stage/heltec-mesh-pocket-10000-inkhud/
+
+      - name: Build SenseCAP T1000-E
+        shell: bash
+        env:
+          PLATFORMIO_BUILD_FLAGS: "-DUSE_PICTOMESH"
+        run: |
+          (cd .meshtastic-upstream && pio run -e tracker-t1000-e)
+          mkdir -p dist/stage/tracker-t1000-e
+          cp .meshtastic-upstream/.pio/build/tracker-t1000-e/firmware-*.{zip,uf2} dist/stage/tracker-t1000-e/
+
+      - name: Build RAK WisBlock 4631
+        shell: bash
+        env:
+          PLATFORMIO_BUILD_FLAGS: "-DUSE_PICTOMESH"
+        run: |
+          (cd .meshtastic-upstream && pio run -e rak4631)
+          mkdir -p dist/stage/rak4631
+          cp .meshtastic-upstream/.pio/build/rak4631/firmware-*.{zip,uf2} dist/stage/rak4631/
+
+      - name: Package OTA DFU ZIPs, UF2s, manifest.json & SHA256SUMS.txt
+        run: |
+          python tools/package_release.py \
+            --meshtastic-dir .meshtastic-upstream \
+            --stage-dir dist/stage \
+            --out-dir dist/release \
+            --version "${{ steps.meta.outputs.version }}" \
+            --boards heltec-mesh-pocket-5000-inkhud heltec-mesh-pocket-10000-inkhud tracker-t1000-e rak4631
+
+      - name: Upload GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          PRE_FLAG=""
+          if [ "${{ steps.meta.outputs.prerelease }}" = "true" ]; then
+            PRE_FLAG="--prerelease"
+          fi
+          NOTES=$(cat <<EOF
+          BlipHop Meshtastic firmware **${TAG}** (based on upstream Meshtastic \`${{ steps.meta.outputs.upstream_commit }}\`).
+
+          ### Included Hardware Targets (nRF52840 BLE OTA \`.zip\` + USB \`.uf2\`)
+          - \`heltec-mesh-pocket-5000-inkhud\` (InkHUD + inline 12x12 E-Ink emojis + vector basemap + burst hop + Doodle Wall)
+          - \`heltec-mesh-pocket-10000-inkhud\` (InkHUD + inline 12x12 E-Ink emojis + vector basemap + burst hop + Doodle Wall)
+          - \`tracker-t1000-e\` (BlipHop burst hop + quick preset switch + preset scan + airspace survey + Doodle Wall)
+          - \`rak4631\` (BlipHop burst hop + quick preset switch + preset scan + airspace survey + Doodle Wall)
+
+          All packages are verified with \`SHA256SUMS.txt\` and \`manifest.json\` for BlipHop's in-app BLE OTA updater.
+          EOF
+          )
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/release/* --clobber
+            gh release edit "${TAG}" --title "BlipHop Firmware ${TAG}" --notes "${NOTES}"
+          else
+            gh release create "${TAG}" dist/release/* \
+              --title "BlipHop Firmware ${TAG}" \
+              --notes "${NOTES}" \
+              ${PRE_FLAG}
+          fi
