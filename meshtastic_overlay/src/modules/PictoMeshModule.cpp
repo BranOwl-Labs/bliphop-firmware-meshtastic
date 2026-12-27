@@ -213,6 +213,24 @@ bool PictoMeshModule::allowOutboundTxDuringBurst(meshtastic_MeshPacket *p)
     if (p->decoded.portnum != meshtastic_PortNum_PRIVATE_APP) return false;
     if (!pm_is_picto_packet(p->decoded.payload.bytes, p->decoded.payload.size)) return false;
 
+    const uint8_t *raw = p->decoded.payload.bytes;
+    const size_t raw_len = p->decoded.payload.size;
+    const uint8_t pkt_type = (raw_len >= 3u) ? ((raw[2] >> 3) & 0x07u) : 0u;
+    const uint8_t ext_sub = (pkt_type == kExtPktType && raw_len >= 8u) ? raw[7] : 0u;
+
+    /* Half-duplex RX protection: while receiving an inbound burst, never let unrelated phone
+     * chat/reaction/profile TX fire on the burst slot and deafen incoming burst chunks! */
+    if (singleton_->burst_.phase == BURST_RX_WAIT_PING || singleton_->burst_.phase == BURST_RX_ACTIVE) {
+        if (pkt_type != kExtPktType || ext_sub != kExtOtaBurstReply) {
+            return false;
+        }
+    } else if (singleton_->burst_.phase == BURST_RX_ACK_TAIL) {
+        /* Ack tail allows only fast NACK (pktType=1) or EXT_CONTROL (e.g. EXT_DM_ACK / burst reply). */
+        if (pkt_type != 1u && pkt_type != kExtPktType) {
+            return false;
+        }
+    }
+
     /* Enforce zero ReliableRouter ghost retransmissions and zero repeater flooding on burst slot */
     p->want_ack = false;
     p->hop_limit = 0;
