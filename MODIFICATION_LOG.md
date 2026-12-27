@@ -129,6 +129,11 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
 
 ## 3. Chronological Changelog
 
+### 2026-12-27 — Unified `OP_STROKE_PACK (0x0B)` (`packFlags` / `halfRes128` + Mirror-X)
+- **`lib/bliphop_core/src/pm_render.c`:** Updated zero-`malloc` `render_stroke_pack()` to match the unified pre-1.0 `OP_STROKE_PACK (0x0B)` (`PACK_VERSION = 0`) wire header: 3-byte header `(hdr, packFlags, attrLen)` rejecting unknown `packFlags` bits (`~0x01`), `halfRes128` (`packFlags & 0x01`) `0..127` coordinate clamping with `(64, 64)` initial cursor, per-stroke adaptive 1-bit `mirrorX` flag (`mirror_flag = {6, 2}`), and symmetric Mirror-X rendering with vertical midline seam bridging (0 B static RAM increase; `bliphop_core` total remains `22,908 B` / `22.37 KB`).
+- **`lib/bliphop_core/test/{test_bliphop_core.c, fixtures/}`:** Regenerated `dark_slate_multipkt.pmbin` and `stroke_pack_and_fill.pmbin`, added golden fixture `stroke_pack_mirror_128.pmbin`, and added C99 assertions for `halfRes128`, left/right Mirror-X symmetry + seam bridging, and rejection of unknown `packFlags`.
+- **Verification:** `test_bliphop_core` & `test_pm_wall` (`126/126`) pass under `-std=c99 -Wall -Wextra -Werror`; `heltec-mesh-pocket-10000-inkhud` builds cleanly (`RAM 53.8%` `133,764 B`, `Flash 87.2%` `710,480 B`).
+
 ### 2026-12-25 — Open-Licensed `16×16` Monochrome Emoji Atlas (`pm_emoji` v2) & Cross-Device Hardening
 - **`tools/emoji_16x16_atlas.png`, `tools/emoji_studio.html`, `tools/generate_emojis.py`:** Replaced the proprietary Windows `seguiemj.ttf` `12×12` generator with a pure-stdlib PNG compiler and browser touch-up studio backed by an open-licensed `16×16` monochrome atlas (Google Noto Emoji SIL OFL-1.1 + hand-tuned BranOwl Labs pixel art; `320 × 160` = exact `20 × 10` grid of `200` unique sprites).
 - **`lib/bliphop_core/{include/pm_emoji.h, src/pm_emoji.c, src/pm_emoji_16x16_data.h, src/pm_render.c}`:** Upgraded inline emojis from `12×12` (`190 + 71 = 261`) to `16×16` (**`200` unique glyphs + `86` explicit aliases + `5` Unicode category fallbacks**: unknown smileys → `😐`, foods → `🍔`, flags → `🚩` with Regional Indicator pair collapsing, nature → `🌲`, animals → `🐶`; `7,144 B` `.rodata` Flash, **`0 B` RAM**), matching InkHUD `fontMedium` (`FreeSans 9pt`, `17 px` height) natively. Removed legacy `pm_emoji_12x12_data.h`.

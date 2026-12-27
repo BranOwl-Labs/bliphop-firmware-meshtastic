@@ -513,6 +513,64 @@ int main(void) {
         CHECK(s != NULL && s->meta.is_sensitive);
     }
 
+    /* Unified OP_STROKE_PACK (0x0B): halfRes128 (packFlags=0x01) + Mirror-X (disjoint + seam-welded) */
+    verify_packet_bundle("fixtures/stroke_pack_mirror_128.pmbin", "out_stroke_pack_mirror_128.pbm", "Lina", false, false, NULL);
+    {
+        const pm_reasm_slot_t *s = pm_reasm_latest(&g_reasm);
+        CHECK(s != NULL && s->meta.width == 128u && s->meta.height == 128u);
+        int left_eye_ink = 0;
+        int right_eye_ink = 0;
+        int seam_ink = 0;
+        for (uint16_t y = 25u; y < 55u; y++) {
+            for (uint16_t x = 10u; x < 45u; x++) {
+                if (pm_canvas_get_pixel(&g_canvas, x, y)) left_eye_ink++;
+            }
+            for (uint16_t x = 77u; x < 112u; x++) {
+                if (pm_canvas_get_pixel(&g_canvas, x, y)) right_eye_ink++;
+            }
+        }
+        for (uint16_t y = 84u; y < 100u; y++) {
+            for (uint16_t x = 59u; x <= 62u; x++) {
+                if (pm_canvas_get_pixel(&g_canvas, x, y)) seam_ink++;
+            }
+        }
+        CHECK(left_eye_ink > 15);
+        CHECK(right_eye_ink > 15);
+        CHECK(seam_ink > 0);
+        printf("[PASS] Unified OP_STROKE_PACK halfRes128 + Mirror-X (left_eye=%d, right_eye=%d, seam=%d px)\n",
+               left_eye_ink, right_eye_ink, seam_ink);
+    }
+
+    /* Reject OP_STROKE_PACK with unknown packFlags bits cleanly without drawing */
+    {
+        pm_reasm_init(&g_reasm);
+        uint8_t pkt[32];
+        size_t p = 0u;
+        pkt[p++] = 0x50u; pkt[p++] = 0x4Du;
+        pkt[p++] = (uint8_t)(1u << 6);
+        pkt[p++] = 0x00u; pkt[p++] = 0x78u;
+        pkt[p++] = 0u; pkt[p++] = 1u;
+        pkt[p++] = PM_OP_CANVAS_META; pkt[p++] = 2u;
+        pkt[p++] = PM_BG_PLAIN_WHITE; pkt[p++] = 0x00u;
+        pkt[p++] = PM_OP_STROKE_PACK; pkt[p++] = 6u;
+        pkt[p++] = 0x00u; /* version=0, strokeCount=1 */
+        pkt[p++] = 0x02u; /* unknown packFlags bit 1 -> must be rejected */
+        pkt[p++] = 1u;    /* attrLen=1 */
+        pkt[p++] = 0x12u; /* attr flags */
+        pkt[p++] = 0x00u; pkt[p++] = 0x00u;
+        pm_ingest_result_t res = pm_reasm_ingest(&g_reasm, &g_scratch, pkt, p, 0x12345678u, 0u, false, 1100u);
+        CHECK(res.status == PM_OK && res.is_complete);
+        CHECK(pm_render_slot(&g_reasm, res.slot_index, 0u, &g_scratch, &g_canvas) == PM_OK);
+        int ink = 0;
+        for (uint16_t y = 0u; y < PM_CANVAS_H; y++) {
+            for (uint16_t x = 0u; x < PM_CANVAS_W; x++) {
+                if (pm_canvas_get_pixel(&g_canvas, x, y)) ink++;
+            }
+        }
+        CHECK(ink == 0);
+        printf("[PASS] OP_STROKE_PACK rejects unknown packFlags cleanly (0 ink px)\n");
+    }
+
     /* Mini-JBIG spatial encoder + 2D Retro Film ditherer bit-exact round-trip */
     {
         static pm_jbig_enc_scratch_t enc_scratch;

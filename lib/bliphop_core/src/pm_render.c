@@ -796,9 +796,9 @@ static int pm_sp_decode_signed(pm_sp_dec_t *d, int *mag_model, int *sign_model) 
     return sign_bit ? -mag : mag;
 }
 
-static int pm_clamp_u8(int v) {
+static int pm_clamp_coord(int v, int max_coord) {
     if (v < 0) return 0;
-    if (v > 255) return 255;
+    if (v > max_coord) return max_coord;
     return v;
 }
 
@@ -809,15 +809,19 @@ static void render_stroke_pack(
     uint8_t data_len,
     bool dark_bg
 ) {
-    if (data_len < 3u) return;
+    if (data_len < 4u) return;
     uint8_t hdr = data[0];
     if (((hdr >> 6) & 0x03u) != 0u) return;
     int stroke_count = (int)(hdr & 0x3Fu) + 1;
-    uint8_t attr_len = data[1];
-    if (2u + (size_t)attr_len >= (size_t)data_len) return;
+    uint8_t pack_flags = data[1];
+    if ((pack_flags & (uint8_t)(~0x01u)) != 0u) return;
+    bool half_res_128 = (pack_flags & 0x01u) != 0u;
+    int max_coord = half_res_128 ? 127 : 255;
+    uint8_t attr_len = data[2];
+    if (3u + (size_t)attr_len >= (size_t)data_len) return;
 
     pm_sp_dec_t dec;
-    pm_sp_init(&dec, data, 2u + (size_t)attr_len, (size_t)data_len - 2u - (size_t)attr_len);
+    pm_sp_init(&dec, data, 3u + (size_t)attr_len, (size_t)data_len - 3u - (size_t)attr_len);
 
     int jump_mag[10] = { 4, 4, 4, 6, 8, 10, 12, 10, 6, 2 };
     int jump_sign[2] = { 4, 4 };
@@ -825,18 +829,22 @@ static void render_stroke_pack(
     int step_sign[2] = { 4, 4 };
     int cnt_mag[10]  = { 4, 4, 4, 4, 4, 4, 4, 4, 4, 4 };
     int attr_flag[2] = { 6, 2 };
+    int mirror_flag[2] = { 6, 2 };
 
-    size_t attr_pos = 2u;
-    size_t attr_end = 2u + (size_t)attr_len;
+    size_t attr_pos = 3u;
+    size_t attr_end = 3u + (size_t)attr_len;
 
     uint16_t active_color = 0x0000u;
     bool active_eraser = false;
     uint8_t active_brush = 3u;
     bool active_smooth = true;
     uint8_t active_style = 0u;
-    int last_x = 128;
-    int last_y = 128;
+    int last_x = half_res_128 ? 64 : 128;
+    int last_y = half_res_128 ? 64 : 128;
     int total_pts = 0;
+
+    int canvas_w = (int)(meta->width ? meta->width : 256u);
+    int mirror_max_x = (canvas_w > 1) ? (canvas_w - 1) : 1;
 
     for (int s = 0; s < stroke_count; s++) {
         bool any_attr = (s == 0);
@@ -863,6 +871,10 @@ static void render_stroke_pack(
                 active_style = (uint8_t)(data[attr_pos++] & 0x0Fu);
             }
         }
+        int mirror_bit = pm_sp_decode_sym(&dec, mirror_flag, 2);
+        pm_sp_bump_bin(mirror_flag, mirror_bit);
+        bool mirror_x = !active_eraser && (mirror_bit == 1);
+
         int num_pts = pm_sp_decode_unsigned(&dec, cnt_mag) + 1;
         if (num_pts < 1 || num_pts > (int)PM_MAX_STROKE_POINTS) return;
         total_pts += num_pts;
@@ -872,16 +884,16 @@ static void render_stroke_pack(
         uint8_t ys[PM_MAX_STROKE_POINTS];
         int jx = pm_sp_decode_signed(&dec, jump_mag, jump_sign);
         int jy = pm_sp_decode_signed(&dec, jump_mag, jump_sign);
-        int cx = pm_clamp_u8(last_x + jx);
-        int cy = pm_clamp_u8(last_y + jy);
+        int cx = pm_clamp_coord(last_x + jx, max_coord);
+        int cy = pm_clamp_coord(last_y + jy, max_coord);
         xs[0] = (uint8_t)cx;
         ys[0] = (uint8_t)cy;
 
         if (num_pts >= 2) {
             int vx = pm_sp_decode_signed(&dec, step_mag, step_sign);
             int vy = pm_sp_decode_signed(&dec, step_mag, step_sign);
-            cx = pm_clamp_u8(cx + vx);
-            cy = pm_clamp_u8(cy + vy);
+            cx = pm_clamp_coord(cx + vx, max_coord);
+            cy = pm_clamp_coord(cy + vy, max_coord);
             xs[1] = (uint8_t)cx;
             ys[1] = (uint8_t)cy;
             for (int k = 2; k < num_pts; k++) {
@@ -889,8 +901,8 @@ static void render_stroke_pack(
                 int ry = pm_sp_decode_signed(&dec, step_mag, step_sign);
                 int dx = (vx / 2) + rx;
                 int dy = (vy / 2) + ry;
-                cx = pm_clamp_u8(cx + dx);
-                cy = pm_clamp_u8(cy + dy);
+                cx = pm_clamp_coord(cx + dx, max_coord);
+                cy = pm_clamp_coord(cy + dy, max_coord);
                 xs[k] = (uint8_t)cx;
                 ys[k] = (uint8_t)cy;
                 vx = dx;
@@ -901,6 +913,46 @@ static void render_stroke_pack(
             c, meta, xs, ys, (uint16_t)num_pts,
             active_color, active_brush, active_eraser, active_smooth, active_style, dark_bg
         );
+        if (mirror_x) {
+            uint8_t mxs[PM_MAX_STROKE_POINTS];
+            for (int k = 0; k < num_pts; k++) {
+                mxs[k] = (uint8_t)pm_clamp_coord(mirror_max_x - (int)xs[k], max_coord);
+            }
+            if (num_pts == 1) {
+                int d0 = 2 * (int)xs[0] - mirror_max_x;
+                if (d0 < -2 || d0 > 2) {
+                    draw_stroke_points(
+                        c, meta, mxs, ys, 1u,
+                        active_color, active_brush, false, active_smooth, active_style, dark_bg
+                    );
+                }
+            } else {
+                draw_stroke_points(
+                    c, meta, mxs, ys, (uint16_t)num_pts,
+                    active_color, active_brush, false, active_smooth, active_style, dark_bg
+                );
+                /* Bridge seam endpoints cleanly when stroke starts or ends on the vertical midline */
+                int d_start = 2 * (int)xs[0] - mirror_max_x;
+                if (d_start >= -2 && d_start <= 2 && xs[0] != mxs[0]) {
+                    uint8_t bx[2] = { xs[0], mxs[0] };
+                    uint8_t by[2] = { ys[0], ys[0] };
+                    draw_stroke_points(
+                        c, meta, bx, by, 2u,
+                        active_color, active_brush, false, false, active_style, dark_bg
+                    );
+                }
+                int last_idx = num_pts - 1;
+                int d_end = 2 * (int)xs[last_idx] - mirror_max_x;
+                if (d_end >= -2 && d_end <= 2 && xs[last_idx] != mxs[last_idx]) {
+                    uint8_t bx[2] = { xs[last_idx], mxs[last_idx] };
+                    uint8_t by[2] = { ys[last_idx], ys[last_idx] };
+                    draw_stroke_points(
+                        c, meta, bx, by, 2u,
+                        active_color, active_brush, false, false, active_style, dark_bg
+                    );
+                }
+            }
+        }
         last_x = cx;
         last_y = cy;
     }
