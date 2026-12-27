@@ -550,6 +550,60 @@ int main(void) {
         }
     }
 
+    /* Phase 4 (Delta Remix): OP_BASE_REF (0x0D) renders centered REMIX/ON PHONE badge
+     * and suppresses runaway OP_FILL / floating delta strokes on blank paper. */
+    {
+        pm_reasm_init(&g_reasm);
+        uint8_t pkt[64];
+        size_t p = 0u;
+        pkt[p++] = 0x50u; /* 'P' */
+        pkt[p++] = 0x4Du; /* 'M' */
+        pkt[p++] = (uint8_t)(1u << 6); /* v1, CANVAS_DATA, uncompressed */
+        pkt[p++] = 0x00u;
+        pkt[p++] = 0x77u; /* msg_id = 0x0077 */
+        pkt[p++] = 0u;    /* seq = 0 */
+        pkt[p++] = 1u;    /* total = 1 */
+        /* OP_CANVAS_META (0x01): w=256 (0x0100), h=256 (0x0100), bg=PLAIN_WHITE (0) */
+        pkt[p++] = PM_OP_CANVAS_META;
+        pkt[p++] = 5u;
+        pkt[p++] = 0x01u; pkt[p++] = 0x00u;
+        pkt[p++] = 0x01u; pkt[p++] = 0x00u;
+        pkt[p++] = PM_BG_PLAIN_WHITE;
+        /* OP_BASE_REF (0x0D): 10 bytes (baseSender=0x11223344, baseMsgId=42, flags=1, count=3, csum=0xABCD) */
+        pkt[p++] = PM_OP_BASE_REF;
+        pkt[p++] = 10u;
+        pkt[p++] = 0x11u; pkt[p++] = 0x22u; pkt[p++] = 0x33u; pkt[p++] = 0x44u;
+        pkt[p++] = 0x00u; pkt[p++] = 0x2Au;
+        pkt[p++] = 0x01u;
+        pkt[p++] = 0x03u;
+        pkt[p++] = 0xABu; pkt[p++] = 0xCDu;
+        /* OP_FILL (0x0C) in top-left corner (8, 8) BLACK — MUST NOT flood blank paper! */
+        pkt[p++] = PM_OP_FILL;
+        pkt[p++] = 5u;
+        pkt[p++] = 8u; pkt[p++] = 8u;
+        pkt[p++] = 0x00u; pkt[p++] = 0x00u;
+        pkt[p++] = 0u;
+
+        pm_ingest_result_t res = pm_reasm_ingest(&g_reasm, &g_scratch, pkt, p, 0xAABBCCDDu, 0u, true, 1000u);
+        CHECK(res.status == PM_OK && res.slot_index >= 0 && res.is_complete);
+        CHECK(g_reasm.slots[res.slot_index].has_base_ref);
+
+        CHECK(pm_render_slot(&g_reasm, res.slot_index, 0u, &g_scratch, &g_canvas) == PM_OK);
+        CHECK(g_canvas.has_remix_placeholder);
+        /* Top-left corner outside the centered badge must stay white (no runaway OP_FILL!) */
+        CHECK(!pm_canvas_get_pixel(&g_canvas, 2u, 2u));
+        CHECK(!pm_canvas_get_pixel(&g_canvas, 119u, 119u));
+        /* Center badge region must contain ink pixels (dashed border + "REMIX" / "ON PHONE" text) */
+        int center_ink = 0;
+        for (uint16_t y = 30u; y < 92u; y++) {
+            for (uint16_t x = 20u; x < 102u; x++) {
+                if (pm_canvas_get_pixel(&g_canvas, x, y)) center_ink++;
+            }
+        }
+        CHECK(center_ink > 100);
+        printf("[PASS] OP_BASE_REF (0x0D) InkHUD remix placeholder badge (%d center ink px, OP_FILL blocked)\n", center_ink);
+    }
+
     printf("\nALL bliphop_core C99 TESTS PASSED!\n");
     return 0;
 }

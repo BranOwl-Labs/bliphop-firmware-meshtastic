@@ -54,6 +54,7 @@ typedef struct {
     uint8_t  seq_mask[32];      /* 256-bit mask for seq 0..254 */
     bool     is_canceled;
     bool     has_meta;
+    bool     has_base_ref;      /* OP_BASE_REF (0x0D): cross-message delta remix */
     pm_canvas_meta_t meta;
 
     bool     has_audio;

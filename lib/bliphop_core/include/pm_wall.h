@@ -127,6 +127,7 @@ typedef struct {
     pm_wall_cooldown_item_t cooldowns[PM_WALL_COOLDOWN_CAP];
     uint8_t                 cooldown_cursor;
     uint32_t                prng_state;
+    uint8_t                 inflate_buf[2048]; /* Scratch buffer for inspecting deflated wall packets (zero stack) */
 } pm_wall_t;
 
 /** Initializes wall state and scans existing flash segments into the RAM index. */

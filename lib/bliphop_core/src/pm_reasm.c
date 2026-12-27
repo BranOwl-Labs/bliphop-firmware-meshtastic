@@ -443,6 +443,14 @@ pm_ingest_result_t pm_reasm_ingest(
                 );
                 break;
             }
+            case PM_OP_BASE_REF: {
+                /* Cross-message delta remix anchor (10 B payload). InkHUD has no historical DB,
+                 * so mark the slot so pm_render_slot() renders a clean "REMIX / ON PHONE" badge. */
+                if (tlv.len >= 10u) {
+                    slot->has_base_ref = true;
+                }
+                break;
+            }
             case PM_OP_PLAIN_TEXT: {
                 /* Decode sanitized OP_PLAIN_TEXT (0x28) UTF-8 text into slot->transcript */
                 pm_plain_text_t pt;

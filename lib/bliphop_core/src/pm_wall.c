@@ -2,6 +2,7 @@
  * BlipHop Doodle Wall — Portable Board-Agnostic C99 Core Implementation
  */
 #include "pm_wall.h"
+#include "pm_inflate.h"
 
 #include <ctype.h>
 #include <string.h>
@@ -15,6 +16,7 @@
 #define WALL_PM_HDR_BYTES        7u
 #define WALL_OP_RASTER_START     0x06u
 #define WALL_OP_RASTER_CHUNK     0x07u
+#define WALL_OP_BASE_REF         0x0Du
 #define WALL_OP_AUDIO_START      0x20u
 #define WALL_OP_AUDIO_CHUNK      0x21u
 
@@ -298,13 +300,14 @@ static void mark_sender_replied(pm_wall_t *w, uint32_t sender, uint32_t now_ms)
     w->cooldown_cursor = (uint8_t)((w->cooldown_cursor + 1u) % PM_WALL_COOLDOWN_CAP);
 }
 
-static bool has_disallowed_uncompressed_media(const uint8_t *body, size_t len)
+static bool has_disallowed_media(const uint8_t *body, size_t len)
 {
     size_t pos = 0u;
     while (pos + 2u <= len) {
         uint8_t op = body[pos];
         uint8_t tlen = body[pos + 1u];
         if (op == WALL_OP_RASTER_START || op == WALL_OP_RASTER_CHUNK ||
+            op == WALL_OP_BASE_REF     ||
             op == WALL_OP_AUDIO_START  || op == WALL_OP_AUDIO_CHUNK) {
             return true;
         }
@@ -432,7 +435,17 @@ pm_wall_ingest_status_t pm_wall_ingest_packet(
         return PM_WALL_INGEST_IGNORED;
     }
 
-    if (!deflated && has_disallowed_uncompressed_media(pkt_bytes + WALL_PM_HDR_BYTES, pkt_len - WALL_PM_HDR_BYTES)) {
+    const uint8_t *tlv_body = pkt_bytes + WALL_PM_HDR_BYTES;
+    size_t tlv_body_len = pkt_len - WALL_PM_HDR_BYTES;
+    if (deflated) {
+        size_t inflated_len = 0u;
+        if (pm_inflate_raw(tlv_body, tlv_body_len, w->inflate_buf, sizeof(w->inflate_buf), &inflated_len) != PM_OK) {
+            return PM_WALL_INGEST_IGNORED;
+        }
+        tlv_body = w->inflate_buf;
+        tlv_body_len = inflated_len;
+    }
+    if (has_disallowed_media(tlv_body, tlv_body_len)) {
         return PM_WALL_INGEST_IGNORED;
     }
 

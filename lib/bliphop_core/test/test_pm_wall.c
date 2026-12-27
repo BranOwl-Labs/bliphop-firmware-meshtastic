@@ -137,6 +137,59 @@ int main(void)
     CHECK(pm_wall_ingest_packet(w, 0x1001u, pkt, n, 1000u, 1700000000u, &should_reply) == PM_WALL_INGEST_IGNORED,
           "rejects uncompressed audio packets");
 
+    n = make_doodle_pkt(15, 0, 1, 0u, PM_OP_BASE_REF, "", pkt);
+    CHECK(pm_wall_ingest_packet(w, 0x1001u, pkt, n, 1000u, 1700000000u, &should_reply) == PM_WALL_INGEST_IGNORED,
+          "rejects uncompressed OP_BASE_REF delta remix packets");
+
+    /* Deflated (RFC 1951 BTYPE=00 stored block) OP_BASE_REF packet must also be rejected */
+    {
+        uint8_t dpkt[48];
+        size_t p = 0u;
+        dpkt[p++] = 0x50u; dpkt[p++] = 0x4Du;
+        dpkt[p++] = (uint8_t)((1u << 6) | PM_FLAG_DEFLATED);
+        dpkt[p++] = 0x00u; dpkt[p++] = 16u; /* msg_id = 16 */
+        dpkt[p++] = 0u; dpkt[p++] = 1u;
+        /* Stored raw DEFLATE block wrapping a 12-byte OP_BASE_REF TLV */
+        const uint16_t raw_len = 12u;
+        const uint16_t raw_nlen = (uint16_t)(~raw_len);
+        dpkt[p++] = 0x01u; /* BFINAL=1, BTYPE=00 */
+        dpkt[p++] = (uint8_t)(raw_len & 0xFFu);
+        dpkt[p++] = (uint8_t)((raw_len >> 8) & 0xFFu);
+        dpkt[p++] = (uint8_t)(raw_nlen & 0xFFu);
+        dpkt[p++] = (uint8_t)((raw_nlen >> 8) & 0xFFu);
+        dpkt[p++] = PM_OP_BASE_REF;
+        dpkt[p++] = 10u;
+        for (int b = 0; b < 10; b++) dpkt[p++] = (uint8_t)(b + 1);
+        CHECK(pm_wall_ingest_packet(w, 0x1001u, dpkt, p, 1000u, 1700000000u, &should_reply) == PM_WALL_INGEST_IGNORED,
+              "rejects deflated OP_BASE_REF delta remix packets");
+    }
+
+    /* Deflated valid text doodle MUST still be accepted cleanly */
+    {
+        uint8_t dpkt[48];
+        size_t p = 0u;
+        dpkt[p++] = 0x50u; dpkt[p++] = 0x4Du;
+        dpkt[p++] = (uint8_t)((1u << 6) | PM_FLAG_DEFLATED);
+        dpkt[p++] = 0x00u; dpkt[p++] = 17u; /* msg_id = 17 */
+        dpkt[p++] = 0u; dpkt[p++] = 1u;
+        /* Stored raw DEFLATE block wrapping OP_TEXT ("HI", len=6 -> 8 bytes total) */
+        const uint16_t raw_len = 8u;
+        const uint16_t raw_nlen = (uint16_t)(~raw_len);
+        dpkt[p++] = 0x01u;
+        dpkt[p++] = (uint8_t)(raw_len & 0xFFu);
+        dpkt[p++] = (uint8_t)((raw_len >> 8) & 0xFFu);
+        dpkt[p++] = (uint8_t)(raw_nlen & 0xFFu);
+        dpkt[p++] = (uint8_t)((raw_nlen >> 8) & 0xFFu);
+        dpkt[p++] = PM_OP_TEXT;
+        dpkt[p++] = 6u;
+        dpkt[p++] = 10u; dpkt[p++] = 20u; dpkt[p++] = 0u; dpkt[p++] = 1u;
+        dpkt[p++] = 'H'; dpkt[p++] = 'I';
+        CHECK(pm_wall_ingest_packet(w, 0x1002u, dpkt, p, 1100u, 1700000000u, &should_reply) == PM_WALL_INGEST_COMMITTED,
+              "accepts valid deflated text doodle");
+        /* Clear wall back to empty so subsequent index_count assertions match exactly */
+        pm_wall_clear(w);
+    }
+
     /* 3. Out-of-order 3-packet doodle assembly from Alice (0xA11CE001) */
     n = make_doodle_pkt(1, 2, 3, 0u, PM_OP_TEXT, "PART2", pkt);
     CHECK(pm_wall_ingest_packet(w, 0xA11CE001u, pkt, n, 2000u, 1700000001u, &should_reply) == PM_WALL_INGEST_STAGED,

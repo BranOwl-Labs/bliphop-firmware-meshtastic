@@ -47,6 +47,7 @@ extern "C" {
 #define PM_OP_FRAME_DELTA           0x0Au
 #define PM_OP_STROKE_PACK           0x0Bu
 #define PM_OP_FILL                  0x0Cu
+#define PM_OP_BASE_REF              0x0Du
 #define PM_OP_AUDIO_START           0x20u
 #define PM_OP_AUDIO_CHUNK           0x21u
 #define PM_OP_AUDIO_TRANSCRIPT      0x22u

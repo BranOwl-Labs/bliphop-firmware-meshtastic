@@ -195,6 +195,8 @@ void PictoMeshApplet::onRender(bool /*full*/)
     }
     if (info.has_transcript && cy < (int16_t)height() - 10) {
         printWrapped(sx, cy, sw, info.transcript);
+    } else if (canvas->has_remix_placeholder && cy < (int16_t)height() - 10) {
+        printWrapped(sx, cy, sw, "Remix: view in BlipHop app");
     } else if (canvas->has_unsupported_photo && cy < (int16_t)height() - 10) {
         printWrapped(sx, cy, sw, "HD photo: view in BlipHop app");
     }

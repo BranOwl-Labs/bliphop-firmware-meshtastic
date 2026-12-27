@@ -29,6 +29,7 @@ typedef struct {
     uint16_t view_y0;    /* Centered Y offset inside 122x122 box */
     bool     has_unsupported_photo;
     bool     has_raster_too_large;
+    bool     has_remix_placeholder;
 } pm_canvas_t;
 
 /**

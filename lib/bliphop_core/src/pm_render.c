@@ -1082,6 +1082,21 @@ pm_status_t pm_render_slot(
         }
     }
 
+    /* Cross-message delta remix (OP_BASE_REF 0x0D): InkHUD keeps only 4 RAM slots with no
+     * history DB, so draw a crisp centered filler badge and stop before replaying floating
+     * delta strokes or runaway OP_FILL floods onto blank paper. */
+    if (slot->has_base_ref) {
+        canvas->has_remix_placeholder = true;
+        pm_raster_header_t remix_box;
+        memset(&remix_box, 0, sizeof(remix_box));
+        remix_box.center_x_fp4 = (uint16_t)(mw * 8u);
+        remix_box.center_y_fp4 = (uint16_t)(mh * 8u);
+        remix_box.scale_fp8 = 200u;
+        remix_box.scale_y_fp8 = 112u;
+        draw_placeholder_box(canvas, &slot->meta, &remix_box, "REMIX", "ON PHONE");
+        return PM_OK;
+    }
+
     /* Decode Mini-JBIG raster once into scratch if ready for this slot */
     bool jbig_decoded = false;
     pm_jbig_info_t jbig_info;
