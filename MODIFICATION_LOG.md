@@ -1,7 +1,7 @@
 # Meshtastic Stock Firmware Modification Log
 
 > **Upstream Base:** `meshtastic/firmware` `v2.7.26.54e0d8d` (`.meshtastic-upstream`)
-> **Snapshot Diffstat:** `21` stock files modified (`+1,297 / -505`) + `6` standalone overlay C++ files + `lib/bliphop_core/` C99 library
+> **Snapshot Diffstat:** `27` stock files modified (`+1,383 / -509`) + `6` standalone overlay C++ files + `lib/bliphop_core/` C99 library
 > **Related Docs:** [README.md](README.md) · [PORTING_AND_HAZARDS.md](PORTING_AND_HAZARDS.md)
 
 This document is the single source of truth for every modification made to stock Meshtastic firmware, how it is stored and applied by [`tools/apply_overlay.py`](tools/apply_overlay.py), and which changes are clean upstream PR candidates for `meshtastic/firmware`.
@@ -22,7 +22,7 @@ Files fall into three storage buckets:
 | :-: | :--- | :--- | :--- | :--- | :---: |
 | 1 | `src/platform/nrf52/NRF52Bluetooth.cpp` | BLE BAS & `ToRadio` fix | **Upstream patch** | **PR candidate** (rebase on `develop`) | `+78 / -6` |
 | 2 | `src/nimble/NimbleBluetooth.cpp` | BLE BAS & `ToRadio` fix (ESP32) | **Upstream patch** | **PR candidate** (`ToRadio` + throttle; rebase on `develop`) | `+60 / -6` |
-| 3 | `src/Power.cpp` | Push battery `%` to BLE | **Upstream patch** | **Already upstream** (drop on next pin bump) | `+6 / -0` |
+| 3 | `src/Power.cpp`, `src/main.{h,cpp}`, `src/mesh/NodeDB.{h,cpp}`, `src/modules/AdminModule.cpp`, `src/platform/nrf52/BLEDfuSecure.cpp` | Push battery `%` to BLE + DFU/reboot/6h NodeDB & InkHUD persistence flush | **Upstream patch** | **PR candidate** (DFU/reboot/6h flush); battery push already upstream | `+92 / -4` |
 | 4 | `src/graphics/niche/InkHUD/Applets/System/BatteryIcon/BatteryIconApplet.{h,cpp}` | Hysteresis + `+` charging icon | **Overlay-mirrored** | **Ready** (0 conflicts on `develop`) | `+31 / -11` |
 | 5 | `src/graphics/niche/InkHUD/Applets/User/Positions/PositionsApplet.{h,cpp}` | `60 s` map refresh cooldown | **Overlay-mirrored** | **Ready** (0 conflicts on `develop`) | `+12 / -3` |
 | 6 | `src/mesh/SX126xInterface.cpp` | `reconfigure()` `0x8B5` + burst guard | **Upstream patch** | **Already upstream** (`0x8B5`); burst guard BlipHop-only | `+15 / -1` |
@@ -37,7 +37,7 @@ Files fall into three storage buckets:
 | 15 | `userPrefs.jsonc` | OEM branding prefs | **Overlay-mirrored** | BlipHop only | `+5 / -5` |
 | 16 | `src/graphics/niche/InkHUD/Applets/System/Logo/LogoApplet.cpp` | OEM logo on shutdown too | **Overlay-mirrored** | BlipHop only | `+31 / -27` |
 
-*(Rows 1–16 represent **`21` individual stock files** when `.h`/`.cpp` pairs are counted separately.)*
+*(Rows 1–16 represent **`27` individual stock files** when `.h`/`.cpp` pairs and grouped persistence files are counted separately.)*
 
 ---
 
@@ -58,8 +58,8 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
   - *Stock behavior:* Both `NRF52Bluetooth::onToRadioWrite()` and `NimbleBluetoothToRadioCallback::onWrite()` ran `memcmp(lastToRadio, data, len)` without checking `len == lastToRadioLen` or elapsed time, silently discarding consecutive identical packets or shorter prefix-matching writes.
   - *Modification:* Added `lastToRadioLen` and `lastToRadioMs` (cleared on disconnect and on oversized writes). Only drops a write as a BLE duplicate when `len == lastToRadioLen`, bytes match, and `(millis() - lastToRadioMs) < 250 ms`.
 
-#### 2. `src/Power.cpp`
-- **Issue — GPS-less boards rarely or never push battery updates to BLE:**
+#### 2. `src/Power.cpp`, `src/main.{h,cpp}`, `src/mesh/NodeDB.{h,cpp}`, `src/modules/AdminModule.cpp`, `src/platform/nrf52/BLEDfuSecure.cpp`
+- **Issue 1 — GPS-less boards rarely or never push battery updates to BLE:**
   - *Stock behavior:* `updateBatteryLevel()` was only triggered inside `MeshService::refreshLocalMeshNode()` (primarily driven by GPS/position refreshes).
   - *Modification:* Included `BluetoothCommon.h` and added a `#if !defined(ARCH_PORTDUINO)`-guarded hook after `newStatus.notifyObservers(&powerStatus2)` in `Power::readPowerStatus()`:
     ```cpp
@@ -70,6 +70,12 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
     #endif
     ```
     Reuses the existing periodic ADC sample with **zero extra ADC reads**; rate limiting is enforced inside `NRF52Bluetooth.cpp` and `NimbleBluetooth.cpp`.
+- **Issue 2 — DFU reflash & reboots lose deferred `NodeDB` entries and InkHUD message history:**
+  - *Stock behavior:* BLE DFU (`BLEDfuSecure.cpp`) and USB UF2 DFU (`AdminModule.cpp`) jumped straight into the bootloader without notifying reboot observers or flushing `NodeDB`. `Power::reboot()` skipped `NodeDB` and `messageStore.saveToFlash()`. Throttled `NodeDB` updates (`Defer NodeDB saveToDisk for now`) had no retry/periodic flush.
+  - *Modification:*
+    - Added `nodeDbDirty` tracking + `flushDirtyNodeDb()` + `maybePeriodicNodeDbFlush()` (flushes dirty `NodeDB` at most once every **6 hours**, zero extra flash writes when clean).
+    - `Power::reboot()` and `AdminModule` (`enter_dfu_mode_request`) flush dirty `NodeDB`, `messageStore` (when `HAS_SCREEN`), and `notifyReboot` (saving InkHUD `MessageStore` + `latestMessage`) before resetting.
+    - `BLEDfuSecure.cpp` defers the `NRF_POWER->GPREGRET = 0xB1; NVIC_SystemReset();` jump by `150 ms` to `Power::powerCommandsCheck()` on the main loop (`dfuRebootAtMsec` + `runASAP = true`), so LittleFS/SPI flushes execute safely outside the SoftDevice GATT callback while preserving bootloader `peer_data @0x20007F80`.
 
 #### 3. `src/mesh/SX126xInterface.cpp` *(5-line `reconfigure()` hunk is upstreamable)*
 - **Issue — Live `reconfigure()` silently drops RX sensitivity:**
@@ -128,6 +134,14 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
 ---
 
 ## 3. Chronological Changelog
+
+### 2026-12-27 — DFU/Reboot & 6h `NodeDB` Persistence Flush, `BURST_RX_ACTIVE` Guard & `OP_BASE_REF` Remix Badge (`v2.7.26-bliphop.5`)
+- **Upstream Persistence Fix (`Power.cpp`, `main.{h,cpp}`, `NodeDB.{h,cpp}`, `AdminModule.cpp`, `BLEDfuSecure.cpp`):**
+  - Added `nodeDbDirty` tracking (`getOrCreateMeshNode`, throttled `updateUser`, `updateFrom` `rx_time`), `NodeDB::flushDirtyNodeDb()`, and `NodeDB::maybePeriodicNodeDbFlush()` (dirty-gated 6-hour interval).
+  - Flushes dirty `NodeDB`, `messageStore` (`HAS_SCREEN`), and `notifyReboot` (InkHUD `MessageStore` + `latestMessage`) before `Power::reboot()`, USB UF2/Serial DFU (`AdminModule`), and BLE OTA DFU (`BLEDfuSecure` defers `GPREGRET=0xB1; NVIC_SystemReset()` by `150 ms` to `Power::powerCommandsCheck()` on the main loop so LittleFS writes run safely outside SoftDevice callbacks).
+- **Half-Duplex Burst Guard (`PictoMeshModule.cpp`):** `allowOutboundTxDuringBurst()` now blocks unrelated outbound RF packets during `BURST_RX_WAIT_PING` / `BURST_RX_ACTIVE` (allowing only burst replies `0x0E`) and restricts `BURST_RX_ACK_TAIL` to NACK/EXT_CONTROL.
+- **Delta Remix InkHUD Badge & Wall Guard (`lib/bliphop_core/`, `PictoMeshApplet.cpp`):** Added `PM_OP_BASE_REF (0x0Du)`, centered `"REMIX / ON PHONE"` badge early-return rendering, sidebar caption, and uncompressed + raw-DEFLATE rejection of `OP_BASE_REF` (and raster/audio) in `pm_wall.c`.
+- **Verification:** `test_bliphop_core` & `test_pm_wall` (`126/126`) pass; PlatformIO builds pass for `heltec-mesh-pocket-5000-inkhud` (`RAM 53.8%`, `Flash 87.2%`) and `tracker-t1000-e` (`RAM 50.4%`, `Flash 63.3%`).
 
 ### 2026-12-27 — Unified `OP_STROKE_PACK (0x0B)` (`packFlags` / `halfRes128` + Mirror-X)
 - **`lib/bliphop_core/src/pm_render.c`:** Updated zero-`malloc` `render_stroke_pack()` to match the unified pre-1.0 `OP_STROKE_PACK (0x0B)` (`PACK_VERSION = 0`) wire header: 3-byte header `(hdr, packFlags, attrLen)` rejecting unknown `packFlags` bits (`~0x01`), `halfRes128` (`packFlags & 0x01`) `0..127` coordinate clamping with `(64, 64)` initial cursor, per-stroke adaptive 1-bit `mirrorX` flag (`mirror_flag = {6, 2}`), and symmetric Mirror-X rendering with vertical midline seam bridging (0 B static RAM increase; `bliphop_core` total remains `22,908 B` / `22.37 KB`).
@@ -189,6 +203,7 @@ Audited **2026-12-25** against `meshtastic/firmware` `develop` (`566e23b`, `1,46
   2. Sends unthrottled BLE notifies on 1% ADC oscillation.
 
 ### Not Implemented Upstream (Clean PR Candidates)
+- **DFU / Reboot Persistence & 6h Dirty `NodeDB` Flush (`Power.cpp`, `main.{h,cpp}`, `NodeDB.{h,cpp}`, `AdminModule.cpp`, `BLEDfuSecure.cpp`):** Prevents firmware reflashes (BLE/USB DFU) and reboots from losing throttled `NodeDB` peers and RAM-only InkHUD message history.
 - **`BatteryIconApplet.{h,cpp}`:** `0` upstream commits since `54e0d8d`; applies cleanly onto `develop` (`±2%` hysteresis + `+` charging icon).
 - **`PositionsApplet.{h,cpp}`:** `0` upstream commits since `54e0d8d`; applies cleanly onto `develop` (`60 s` refresh cooldown + closes upstream's `// Todo` on `requestAutoshow()`).
 - **`AppletFont.cpp` & `Applet.{h,cpp}` (`16×16` open-licensed inline emojis):** Upstream `AppletFont.cpp` still maps only ~24 emojis to `0x01..0x1F` (`0` commits since `54e0d8d`). To PR standalone, decouple `pm_emoji.*` from `USE_PICTOMESH` and adapt `Applet.cpp`'s `NodeInfoLite` accessors (`nodeInfoLiteHasUser(node)` / `node->short_name`).
@@ -205,6 +220,7 @@ Audited **2026-12-25** against `meshtastic/firmware` `develop` (`566e23b`, `1,46
 3. **PR 3 — InkHUD `BatteryIconApplet` hysteresis + `+` charging badge** (`BatteryIconApplet.{h,cpp}`)
 4. **PR 4 — InkHUD `PositionsApplet` `60 s` cooldown + no background `requestAutoshow()`** (`PositionsApplet.{h,cpp}`)
 5. *(Optional quick bugfix)* **PR 5 — InkHUD `MapApplet` `hop_limit == 0` div-by-zero guard** (`MapApplet.cpp:1096`)
+6. **PR 6 — DFU / Reboot `NodeDB` & InkHUD persistence flush + 6h dirty `NodeDB` flush** (`Power.cpp`, `main.{h,cpp}`, `NodeDB.{h,cpp}`, `AdminModule.cpp`, `BLEDfuSecure.cpp`)
 
 ---
 
@@ -212,17 +228,23 @@ Audited **2026-12-25** against `meshtastic/firmware` `develop` (`566e23b`, `1,46
 
 When rebasing `.meshtastic-upstream` onto a newer Meshtastic tag:
 
-1. Refresh `meshtastic_overlay/upstream_hooks.patch` from the 10 upstream-only files before checking out the new tag:
+1. Refresh `meshtastic_overlay/upstream_hooks.patch` from the 16 upstream-only files before checking out the new tag:
    ```powershell
    git -C .meshtastic-upstream diff --output=meshtastic_overlay/upstream_hooks.patch -- `
      src/Power.cpp `
-     src/platform/nrf52/NRF52Bluetooth.cpp `
-     src/nimble/NimbleBluetooth.cpp `
-     src/mesh/Router.cpp `
-     src/mesh/RadioLibInterface.h `
+     src/main.cpp `
+     src/main.h `
+     src/mesh/NodeDB.cpp `
+     src/mesh/NodeDB.h `
      src/mesh/RadioLibInterface.cpp `
+     src/mesh/RadioLibInterface.h `
+     src/mesh/Router.cpp `
      src/mesh/SX126xInterface.cpp `
+     src/modules/AdminModule.cpp `
      src/modules/Modules.cpp `
+     src/nimble/NimbleBluetooth.cpp `
+     src/platform/nrf52/BLEDfuSecure.cpp `
+     src/platform/nrf52/NRF52Bluetooth.cpp `
      variants/nrf52840/heltec_mesh_pocket/nicheGraphics.h `
      variants/nrf52840/heltec_mesh_pocket/platformio.ini
    ```

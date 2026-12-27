@@ -32,7 +32,7 @@ Enabled via `-D USE_PICTOMESH` (full BlipHop suite) or `-D USE_BLIPHOP_WALL` (st
 
 - **Static E-Ink Canvas Viewer (`PictoMeshApplet`, `250 × 122` InkHUD):**
   - Renders BlipHop v1 vector drawings (thick capsules, quadratic Bézier smoothing, flood fills, Sketch/Crayon 1-bit brushes, background-preserving eraser, flipbook Frame-0 isolation), `5×7` text with rotation & two-pass contrast halos, all 24 pre-baked `24 × 24` stamps (`1,800 B` Flash, `0 B` RAM), and bit-exact `1/2/3`-bit Mini-JBIG Retro Film photos (`2×2` Bayer dithered).
-  - Shows clean `[PHOTO / ON PHONE]` and `[Voice Xs]` + transcript placeholders for unsupported neural codecs (`codec = 0/1/3`).
+  - Shows clean `[PHOTO / ON PHONE]`, `[REMIX / ON PHONE]` (for `OP_BASE_REF` delta remixes), and `[Voice Xs]` + transcript placeholders for unsupported neural codecs (`codec = 0/1/3`).
   - Strictly passive on OTA RX (`ProcessMessage::CONTINUE`), so a paired Android BlipHop app receives every packet over BLE unchanged.
 - **Open-Licensed `16×16` Inline Emojis (`pm_emoji`):**
   - Covers **200 unique `16×16` monochrome sprites + 86 explicit aliases + 5 Unicode category fallbacks** (unknown smileys → `😐`, foods → `🍔`, flags → `🚩` with country-flag pair collapsing, nature → `🌲`, animals → `🐶`), using `7,144 B` `.rodata` Flash and **`0 B` RAM**.
@@ -52,6 +52,7 @@ In addition to BlipHop modules, this overlay carries standalone fixes for stock 
 - **BLE Battery Service (`NRF52Bluetooth.cpp`, `NimbleBluetooth.cpp`, `Power.cpp`):** Seeds GATT `0x2A19` on boot/connect and adds rate-limited notifications (`<= 1 / 5 min`, `>= 2%` delta or `>= 1%` below `15%`) across nRF52 and ESP32, fixing Android's `"0% battery remaining"` bug on GPS-less boards.
 - **BLE `ToRadio` Deduplication (`NRF52Bluetooth.cpp`, `NimbleBluetooth.cpp`):** Fixes missing packet-length and `250 ms` time-window checks that silently dropped consecutive identical packets or shorter prefix-matching writes.
 - **SX126x `reconfigure()` RX Sensitivity (`SX126xInterface.cpp`):** Re-applies `sx126x_rx_boosted_gain` and register `0x8B5` after live `reconfigure()`.
+- **DFU / Reboot Persistence & 6-Hour Dirty `NodeDB` Flush (`Power.cpp`, `main.{h,cpp}`, `NodeDB.{h,cpp}`, `AdminModule.cpp`, `BLEDfuSecure.cpp`):** Flushes deferred/in-RAM `NodeDB` entries, `MessageStore`, and InkHUD `notifyReboot` history before `Power::reboot()`, USB UF2/Serial DFU, and BLE OTA DFU (deferred 150 ms to the main loop outside SoftDevice callback context), plus a zero-overhead dirty-gated 6-hour `NodeDB` flush so newly discovered nodes and recent InkHUD messages survive firmware reflashes and reboots.
 - **InkHUD Map, Power & Stability (`MapApplet`, `PositionsApplet`, `BatteryIconApplet`):** Outlier-proof local-inlier viewport, proximity clustering, hop-weighted markers, radar rings, shared `.bss` `MapScratch` union (zero per-render heap allocations), `60 s` map refresh cooldown, and `±2%` battery icon hysteresis with a `+` charging indicator.
 
 ---

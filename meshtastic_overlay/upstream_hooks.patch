@@ -1,5 +1,5 @@
 diff --git a/src/Power.cpp b/src/Power.cpp
-index ef1143d..ff96af2 100644
+index ef1143d..d48d5b8 100644
 --- a/src/Power.cpp
 +++ b/src/Power.cpp
 @@ -14,6 +14,7 @@
@@ -10,7 +10,51 @@ index ef1143d..ff96af2 100644
  #include "MessageStore.h"
  #include "NodeDB.h"
  #include "PowerFSM.h"
-@@ -908,6 +909,11 @@ void Power::readPowerStatus()
+@@ -748,6 +749,22 @@ bool Power::setup()
+ 
+ void Power::powerCommandsCheck()
+ {
++#if defined(ARCH_NRF52)
++    if (dfuRebootAtMsec && (int32_t)(millis() - dfuRebootAtMsec) >= 0) {
++        dfuRebootAtMsec = 0;
++        LOG_INFO("Flushing state before BLE DFU reboot");
++        if (nodeDB) {
++            nodeDB->flushDirtyNodeDb();
++        }
++#if HAS_SCREEN
++        messageStore.saveToFlash();
++#endif
++        notifyReboot.notifyObservers(NULL);
++        NRF_POWER->GPREGRET = 0xB1;
++        NVIC_SystemReset();
++    }
++#endif
++
+     if (rebootAtMsec && millis() > rebootAtMsec) {
+         LOG_INFO("Rebooting");
+         reboot();
+@@ -757,10 +774,20 @@ void Power::powerCommandsCheck()
+         shutdownAtMsec = 0;
+         shutdown();
+     }
++
++    if (nodeDB) {
++        nodeDB->maybePeriodicNodeDbFlush();
++    }
+ }
+ 
+ void Power::reboot()
+ {
++    if (nodeDB) {
++        nodeDB->flushDirtyNodeDb();
++    }
++#if HAS_SCREEN
++    messageStore.saveToFlash();
++#endif
+     notifyReboot.notifyObservers(NULL);
+ #if defined(ARCH_ESP32)
+     ESP.restart();
+@@ -908,6 +935,11 @@ void Power::readPowerStatus()
          lastLogTime = millis();
      }
      newStatus.notifyObservers(&powerStatus2);
@@ -22,6 +66,117 @@ index ef1143d..ff96af2 100644
  #ifdef DEBUG_HEAP
      if (lastheap != memGet.getFreeHeap()) {
          // Use stack-allocated buffer to avoid heap allocations in monitoring code
+diff --git a/src/main.cpp b/src/main.cpp
+index 084dd29..1883b5b 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1063,6 +1063,7 @@ void setup()
+ #endif
+ uint32_t rebootAtMsec;     // If not zero we will reboot at this time (used to reboot shortly after the update completes)
+ uint32_t shutdownAtMsec;   // If not zero we will shutdown at this time (used to shutdown from python or mobile client)
++volatile uint32_t dfuRebootAtMsec; // If not zero, flush state on main loop then enter BLE DFU bootloader
+ bool suppressRebootBanner; // If true, suppress "Rebooting..." overlay (used for OTA handoff)
+ 
+ // If a thread does something that might need for it to be rescheduled ASAP it can set this flag
+diff --git a/src/main.h b/src/main.h
+index 8d1b782..96c3559 100644
+--- a/src/main.h
++++ b/src/main.h
+@@ -86,6 +86,7 @@ extern uint32_t timeLastPowered;
+ 
+ extern uint32_t rebootAtMsec;
+ extern uint32_t shutdownAtMsec;
++extern volatile uint32_t dfuRebootAtMsec;
+ extern bool suppressRebootBanner;
+ 
+ extern uint32_t serialSinceMsec;
+diff --git a/src/mesh/NodeDB.cpp b/src/mesh/NodeDB.cpp
+index 8b47c10..52db13e 100644
+--- a/src/mesh/NodeDB.cpp
++++ b/src/mesh/NodeDB.cpp
+@@ -1545,7 +1545,30 @@ bool NodeDB::saveNodeDatabaseToDisk()
+ #endif
+     size_t nodeDatabaseSize;
+     pb_get_encoded_size(&nodeDatabaseSize, meshtastic_NodeDatabase_fields, &nodeDatabase);
+-    return saveProto(nodeDatabaseFileName, nodeDatabaseSize, &meshtastic_NodeDatabase_msg, &nodeDatabase, false);
++    bool ok = saveProto(nodeDatabaseFileName, nodeDatabaseSize, &meshtastic_NodeDatabase_msg, &nodeDatabase, false);
++    if (ok) {
++        nodeDbDirty = false;
++        lastNodeDbSave = millis();
++    }
++    return ok;
++}
++
++void NodeDB::flushDirtyNodeDb()
++{
++    if (!nodeDbDirty) {
++        return;
++    }
++    LOG_INFO("Flushing dirty NodeDB to disk");
++    saveToDisk(SEGMENT_NODEDATABASE);
++}
++
++void NodeDB::maybePeriodicNodeDbFlush()
++{
++    static constexpr uint32_t kPeriodicFlushMs = 6UL * 60UL * 60UL * 1000UL; // 6 hours
++    if (nodeDbDirty && (uint32_t)(millis() - lastNodeDbSave) >= kPeriodicFlushMs) {
++        LOG_INFO("Periodic 6h NodeDB flush to disk");
++        saveToDisk(SEGMENT_NODEDATABASE);
++    }
+ }
+ 
+ bool NodeDB::saveToDiskNoRetry(int saveWhat)
+@@ -1909,6 +1932,7 @@ bool NodeDB::updateUser(uint32_t nodeId, meshtastic_User &p, uint8_t channelInde
+             saveToDisk(SEGMENT_NODEDATABASE);
+             lastNodeDbSave = millis();
+         } else {
++            nodeDbDirty = true;
+             LOG_DEBUG("Defer NodeDB saveToDisk for now");
+         }
+     }
+@@ -1932,6 +1956,9 @@ void NodeDB::updateFrom(const meshtastic_MeshPacket &mp)
+             return;
+         }
+ 
++        if (mp.rx_time) { // if the packet has a valid timestamp use it to update our last_heard
++            nodeDbDirty = true;
++        }
+         if (mp.rx_time) // if the packet has a valid timestamp use it to update our last_heard
+             info->last_heard = mp.rx_time;
+ 
+@@ -2131,6 +2158,7 @@ meshtastic_NodeInfoLite *NodeDB::getOrCreateMeshNode(NodeNum n)
+         }
+         // add the node at the end
+         lite = &meshNodes->at((numMeshNodes)++);
++        nodeDbDirty = true;
+ 
+         // everything is missing except the nodenum
+         memset(lite, 0, sizeof(*lite));
+diff --git a/src/mesh/NodeDB.h b/src/mesh/NodeDB.h
+index adf2b42..8e530c2 100644
+--- a/src/mesh/NodeDB.h
++++ b/src/mesh/NodeDB.h
+@@ -157,6 +157,12 @@ class NodeDB
+     bool saveToDisk(int saveWhat = SEGMENT_CONFIG | SEGMENT_MODULECONFIG | SEGMENT_DEVICESTATE | SEGMENT_CHANNELS |
+                                    SEGMENT_NODEDATABASE);
+ 
++    /// Flush NodeDB to flash immediately if any deferred/in-RAM changes are pending
++    void flushDirtyNodeDb();
++
++    /// Gently flush dirty NodeDB on an infrequent 6-hour interval (no-op if clean)
++    void maybePeriodicNodeDbFlush();
++
+     /** Reinit radio config if needed, because either:
+      * a) sometimes a buggy android app might send us bogus settings or
+      * b) the client set factory_reset
+@@ -310,6 +316,7 @@ class NodeDB
+   private:
+     bool duplicateWarned = false;
+     bool localPositionUpdatedSinceBoot = false;
++    bool nodeDbDirty = false;       // true when NodeDB has unsaved RAM updates (throttled/new nodes)
+     uint32_t lastNodeDbSave = 0;    // when we last saved our db to flash
+     uint32_t lastBackupAttempt = 0; // when we last tried a backup automatically or manually
+     uint32_t lastSort = 0;          // When last sorted the nodeDB
 diff --git a/src/mesh/RadioLibInterface.cpp b/src/mesh/RadioLibInterface.cpp
 index 335e76a..8f39c3d 100644
 --- a/src/mesh/RadioLibInterface.cpp
@@ -152,6 +307,37 @@ index 073b87f..793eb5d 100644
  
      LOG_DEBUG("SX126x AGC reset: warm sleep + Calibrate(0x7F)");
  
+diff --git a/src/modules/AdminModule.cpp b/src/modules/AdminModule.cpp
+index 6c8438b..d082086 100644
+--- a/src/modules/AdminModule.cpp
++++ b/src/modules/AdminModule.cpp
+@@ -1,10 +1,12 @@
+ #include "AdminModule.h"
+ #include "Channels.h"
+ #include "MeshService.h"
++#include "MessageStore.h"
+ #include "NodeDB.h"
+ #include "PowerFSM.h"
+ #include "RTC.h"
+ #include "SPILock.h"
++#include "sleep.h"
+ #include "input/InputBroker.h"
+ #include "meshUtils.h"
+ #include <FSCommon.h>
+@@ -454,6 +456,13 @@ bool AdminModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshta
+         IF_SCREEN(screen->showSimpleBanner("Device is rebooting\ninto DFU mode.", 0));
+ #endif
+ #if defined(ARCH_NRF52) || defined(ARCH_RP2040)
++        if (nodeDB) {
++            nodeDB->flushDirtyNodeDb();
++        }
++#if HAS_SCREEN
++        messageStore.saveToFlash();
++#endif
++        notifyReboot.notifyObservers(NULL);
+         enterDfuMode();
+ #endif
+         break;
 diff --git a/src/modules/Modules.cpp b/src/modules/Modules.cpp
 index 64e90c9..6a92de8 100644
 --- a/src/modules/Modules.cpp
@@ -294,6 +480,38 @@ index d4cb1d9..afdc399 100644
 +        lastBasNotified.store(level);
 +        lastBasNotifyMs = now ? now : 1u;
  #endif
+     }
+ }
+diff --git a/src/platform/nrf52/BLEDfuSecure.cpp b/src/platform/nrf52/BLEDfuSecure.cpp
+index 040df8b..3b02c99 100644
+--- a/src/platform/nrf52/BLEDfuSecure.cpp
++++ b/src/platform/nrf52/BLEDfuSecure.cpp
+@@ -37,6 +37,9 @@
+ #include "BLEDfuSecure.h"
+ #include "bluefruit.h"
+ 
++extern volatile uint32_t dfuRebootAtMsec;
++extern bool runASAP;
++
+ #define DFU_REV_APPMODE 0x0001
+ 
+ const uint16_t UUID16_SVC_DFU_OTA = 0xFE59;
+@@ -117,12 +120,14 @@ static void bledfu_control_wr_authorize_cb(uint16_t conn_hdl, BLECharacteristic
+             // Calculate crc
+             peer_data->crc16 = crc16((uint8_t *)peer_data, offsetof(peer_data_t, crc16));
+ 
+-            // Initiate DFU Sequence and reboot into DFU OTA mode
++            // Initiate DFU Sequence and defer reset briefly to the main loop so NodeDB and InkHUD
++            // can flush cleanly to LittleFS outside SoftDevice callback context (peer_data @0x20007F80 stays intact).
+             Bluefruit.Advertising.restartOnDisconnect(false);
+             conn->disconnect();
+ 
+-            NRF_POWER->GPREGRET = 0xB1;
+-            NVIC_SystemReset();
++            uint32_t target = millis() + 150u;
++            dfuRebootAtMsec = target ? target : 1u;
++            runASAP = true;
+         }
      }
  }
 diff --git a/src/platform/nrf52/NRF52Bluetooth.cpp b/src/platform/nrf52/NRF52Bluetooth.cpp
