@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BlipHop 16×16 Emoji Touch-Up Studio</title>
+<style>
+  :root {
+    --bg: #12151a;
+    --panel: #1b2029;
+    --panel2: #232a36;
+    --border: #323c4d;
+    --text: #e8edf5;
+    --muted: #93a1b8;
+    --accent: #5fa8ff;
+    --warn: #ff6b6b;
+    --ok: #4cd98b;
+  }
+  * { box-sizing: border-box; user-select: none; }
+  body {
+    margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+    background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  header .spacer { flex: 1; }
+  button, select, input[type="text"] {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: #2563eb; border-color: #3b82f6; font-weight: 600; }
+  button.primary:hover { background: #1d4ed8; }
+  button.active { background: #1e3a5f; border-color: var(--accent); color: #fff; }
+  button.flag-on { background: #5a1f24; border-color: var(--warn); color: #ffd4d4; }
+  input[type="text"] { cursor: text; }
+
+  .main { display: flex; flex: 1; min-height: 0; }
+  .sidebar {
+    width: 310px; background: var(--panel); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .sidebar-controls {
+    padding: 10px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px;
+  }
+  .filter-row { display: flex; gap: 6px; }
+  .filter-row button { flex: 1; padding: 5px 6px; font-size: 12px; }
+  .glyph-list {
+    flex: 1; overflow-y: auto; padding: 8px;
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; align-content: start;
+  }
+  .glyph-card {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 4px; display: flex; flex-direction: column; align-items: center; gap: 4px;
+    cursor: pointer; position: relative;
+  }
+  .glyph-card:hover { border-color: var(--accent); }
+  .glyph-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(95,168,255,0.35); }
+  .glyph-card.flagged::after {
+    content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px;
+    border-radius: 50%; background: var(--warn);
+  }
+  .glyph-card.edited::before {
+    content: ""; position: absolute; top: 4px; left: 4px; width: 7px; height: 7px;
+    border-radius: 50%; background: var(--ok);
+  }
+  .glyph-card canvas { image-rendering: pixelated; background: #fff; border-radius: 2px; }
+  .glyph-card .idx { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+  .workspace {
+    flex: 1; display: flex; gap: 20px; padding: 18px 22px; overflow-y: auto; align-items: flex-start;
+  }
+  .editor-col { display: flex; flex-direction: column; gap: 12px; }
+  .title-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .big-emoji { font-size: 28px; line-height: 1; }
+  .glyph-meta h2 { margin: 0; font-size: 18px; }
+  .glyph-meta .sub { font-size: 12px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; }
+
+  .canvas-wrap {
+    position: relative; background: #ffffff; border: 2px solid var(--border);
+    border-radius: 6px; overflow: hidden; width: 416px; height: 416px; cursor: crosshair;
+    box-shadow: 0 8px 28px rgba(0,0,0,0.45);
+  }
+  #editorCanvas { display: block; width: 416px; height: 416px; image-rendering: pixelated; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 6px; max-width: 420px; }
+  .toolbar .group {
+    display: flex; gap: 4px; padding-right: 8px; margin-right: 4px; border-right: 1px solid var(--border);
+  }
+  .toolbar .group:last-child { border-right: none; }
+  .hint { font-size: 12px; color: var(--muted); line-height: 1.5; max-width: 420px; }
+  .hint kbd {
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 4px;
+    padding: 1px 5px; font-size: 11px; color: var(--text);
+  }
+
+  .preview-col { display: flex; flex-direction: column; gap: 14px; min-width: 290px; max-width: 340px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .card h3 { margin: 0; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .preview-row { display: flex; align-items: center; gap: 14px; }
+  .preview-box {
+    display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px; color: var(--muted);
+  }
+  .preview-box canvas { image-rendering: pixelated; border: 1px solid var(--border); }
+  .eink-frame {
+    background: #eef0e8; color: #111; border: 3px solid #3a3f47; border-radius: 6px;
+    padding: 8px 10px; width: 270px; font-family: Arial, Helvetica, sans-serif;
+    box-shadow: inset 0 0 8px rgba(0,0,0,0.12);
+  }
+  .eink-hdr {
+    font-size: 11px; border-bottom: 1px solid #222; padding-bottom: 3px; margin-bottom: 6px;
+    display: flex; align-items: center; gap: 4px;
+  }
+  .eink-body { font-size: 15px; line-height: 18px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .eink-notif {
+    margin-top: 8px; background: #141414; color: #f4f6ee; border-radius: 3px; padding: 4px 6px;
+    font-size: 12px; display: flex; align-items: center; gap: 5px;
+  }
+  .baseline-row { display: flex; gap: 8px; }
+  .baseline-btn {
+    flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 4px; font-size: 11px;
+  }
+  .baseline-btn canvas { image-rendering: pixelated; background: #fff; border: 1px solid #ccc; }
+  .nav-row { display: flex; gap: 8px; }
+  .nav-row button { flex: 1; }
+  #toast {
+    position: fixed; bottom: 16px; right: 16px; background: #1f2937; color: #fff;
+    border: 1px solid var(--accent); padding: 8px 14px; border-radius: 8px; font-size: 13px;
+    opacity: 0; transition: opacity 0.2s; pointer-events: none;
+  }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>BlipHop 16×16 Emoji Touch-Up Studio</h1>
+  <span id="statsLabel" style="font-size:12px;color:var(--muted)"></span>
+  <div class="spacer"></div>
+  <input id="fileInput" type="file" accept="image/png" style="display:none">
+  <button id="btnLoadPng" title="Load a previously saved 1x 18x12 PNG (288x192) or horizontal strip">Import 1× PNG</button>
+  <button id="btnDownload1x" class="primary" title="Download lossless 288x192 (18x12) 1x PNG for generate_emojis.py">Download 1× PNG (320×160)</button>
+  <button id="btnDownloadZoom" title="Download 3x zoomed review contact sheet">Download 3× Preview PNG</button>
+</header>
+
+<div class="main">
+  <aside class="sidebar">
+    <div class="sidebar-controls">
+      <input id="searchBox" type="text" placeholder="Search name, codepoint, #idx...">
+      <div class="filter-row">
+        <button id="fltAll" class="active">All (214)</button>
+        <button id="fltFlag">Flagged</button>
+        <button id="fltEdited">Edited</button>
+      </div>
+    </div>
+    <div id="glyphList" class="glyph-list"></div>
+  </aside>
+
+  <section class="workspace">
+    <div class="editor-col">
+      <div class="title-bar">
+        <span id="bigEmoji" class="big-emoji"></span>
+        <div class="glyph-meta">
+          <h2 id="glyphName"></h2>
+          <div id="glyphSub" class="sub"></div>
+        </div>
+        <div style="flex:1"></div>
+        <button id="btnToggleFlag">Flag: Needs Work</button>
+      </div>
+
+      <div class="canvas-wrap">
+        <canvas id="editorCanvas" width="416" height="416"></canvas>
+      </div>
+
+      <div class="toolbar">
+        <div class="group">
+          <button id="btnSymX" title="Mirror horizontally while drawing (M)">Symmetry X</button>
+          <button id="btnCircleGuide" title="Show 16x16 face circle reference guide (G)">Face Guide</button>
+          <button id="btnStampCircle" title="Stamp crisp 16x16 face outline onto canvas">Stamp Face</button>
+        </div>
+        <div class="group">
+          <button id="btnNudgeL" title="Shift left (ArrowLeft)">←</button>
+          <button id="btnNudgeU" title="Shift up (ArrowUp)">↑</button>
+          <button id="btnNudgeD" title="Shift down (ArrowDown)">↓</button>
+          <button id="btnNudgeR" title="Shift right (ArrowRight)">→</button>
+        </div>
+        <div class="group">
+          <button id="btnUndo" title="Undo (Ctrl+Z)">Undo</button>
+          <button id="btnRedo" title="Redo (Ctrl+Y)">Redo</button>
+          <button id="btnFlipX" title="Flip horizontally">Flip H</button>
+          <button id="btnClear" title="Clear canvas">Clear</button>
+        </div>
+      </div>
+
+      <div class="hint">
+        <b>Left-click / drag</b> paints black · <b>Right-click / drag</b> erases white ·
+        <kbd>M</kbd> Symmetry X · <kbd>G</kbd> Face Guide · <kbd>Ctrl+Z</kbd>/<kbd>Y</kbd> Undo/Redo ·
+        <kbd>[</kbd> / <kbd>]</kbd> Prev/Next sprite · Auto-saves to browser localStorage.
+      </div>
+    </div>
+
+    <div class="preview-col">
+      <div class="card">
+        <h3>Navigation</h3>
+        <div class="nav-row">
+          <button id="btnPrev">← Prev</button>
+          <button id="btnNext">Next →</button>
+          <button id="btnNextFlag">Next Flagged →</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>1× &amp; 2× E-Ink Preview</h3>
+        <div class="preview-row">
+          <div class="preview-box">
+            <canvas id="prev1x" width="16" height="16" style="width:16px;height:16px;background:#fff"></canvas>
+            <span>1× (16px)</span>
+          </div>
+          <div class="preview-box">
+            <canvas id="prev2x" width="32" height="32" style="width:32px;height:32px;background:#fff"></canvas>
+            <span>2× (32px)</span>
+          </div>
+          <div class="preview-box">
+            <canvas id="prevInv" width="32" height="32" style="width:32px;height:32px;background:#111"></canvas>
+            <span>Inverted</span>
+          </div>
+          <div style="flex:1;font-size:11px;color:var(--muted)" id="inkStats"></div>
+        </div>
+        <div class="eink-frame">
+          <div class="eink-hdr">
+            <span>19:05:</span>
+            <canvas id="einkShort" width="16" height="16" style="width:16px;height:16px"></canvas>
+            <span>(owlB)</span>
+          </div>
+          <div class="eink-body">
+            <span>Mesh check!</span>
+            <canvas id="einkInline" width="16" height="16" style="width:16px;height:16px"></canvas>
+            <span>Signal OK</span>
+          </div>
+          <div class="eink-notif">
+            <span>DM:</span>
+            <canvas id="einkNotif" width="16" height="16" style="width:16px;height:16px"></canvas>
+            <span>Copy that!</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>One-Click Starting Points</h3>
+        <div class="baseline-row">
+          <button id="btnBaseV2" class="baseline-btn">
+            <canvas id="baseV2" width="32" height="32"></canvas>
+            <span>v2 Rework</span>
+          </button>
+          <button id="btnBaseUser" class="baseline-btn">
+            <canvas id="baseUser" width="32" height="32"></canvas>
+            <span>Sprite-0001</span>
+          </button>
+          <button id="btnBaseNoto" class="baseline-btn">
+            <canvas id="baseNoto" width="32" height="32"></canvas>
+            <span>Noto 400</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+<div id="toast"></div>
+
+<script>
+const GLYPHS = [{"idx": 0, "cp": 9728, "ch": "☀", "name": "sun", "flagged": false, "active": "004018c0152013ee0c3278149008500c300a1009281e4c3077c804a803180200", "v2": "004018c0152013ee0c3278149008500c300a1009281e4c3077c804a803180200", "user": "004018c0152013ee0c3278149008500c300a1009281e4c3077c804a803180200", "noto": "004018c0152013ee0c363814d008500c300b100b28186c3077c804b803080200"}, {"idx": 1, "cp": 9729, "ch": "☁", "name": "cloud", "flagged": false, "active": "0000000000f0031802040e0412042104e00380018001c0033f8c007000000000", "v2": "0000000000f0031802040e0412042104e00380018001c0033f8c007000000000", "user": "0000000000f0031802040e0412042104e00380018001c0033f8c007000000000", "noto": "0000000000f0031802040e0411042104e00380018001c0033f8c007000000000"}, {"idx": 2, "cp": 9731, "ch": "☃", "name": "snowman", "flagged": false, "active": "03c003c023c807e204204a50081429900420181810081008100818180c3007e0", "v2": "03c003c023c807e204204a50081429900420181810081008100818180c3007e0", "user": "03c003c023c807e204204a50081429900420181810081008100818180c3007e0", "noto": "03c003c063c807e604204a5008140990342c181810081008100818180c3007e0"}, {"idx": 3, "cp": 9749, "ch": "☕", "name": "hot beverage", "flagged": false, "active": "006000d0032002c007c0193023883ffe238b101e10107018482447d4600c1ff0", "v2": "006000d0032002c007c0193023883ffe238b101e10107018482447d4600c1ff0", "user": "006000d0032002c007c0193023883ffe238b101e10107018482447d4600c1ff0", "noto": "006000d0032002c007c0193023883ffe238b101e1010701cc824c7d4600c1ff0"}, {"idx": 4, "cp": 9875, "ch": "⚓", "name": "anchor", "flagged": false, "active": "03c0024002400240018003c0042007e0c183a2459249d24b6e76300c181807e0", "v2": "03c0024002400240018003c0042007e0c183a2459249d24b6e76300c181807e0", "user": "03c0024002400240018003c0042007e0c183a2459249d24b6e76300c181807e0", "noto": "03c003c003800240018003c0062007e0c183a3459249d24b6e76300c181807e0"}, {"idx": 5, "cp": 9888, "ch": "⚠", "name": "warning", "flagged": false, "active": "018002400240042005a00990099011881188218421844002418281818001ffff", "v2": "018002400240042005a00990099011881188218421844002418281818001ffff", "user": "018002400240042005a00990099011881188218421844002418281818001ffff", "noto": "018002400240042005a00990099011881188218421844002418281818001ffff"}, {"idx": 6, "cp": 9889, "ch": "⚡", "name": "high voltage", "flagged": false, "active": "0018002800500090012002400c7e300440087f10022004c005000a000c001800", "v2": "0018002800500090012002400c7e300440087f10022004c005000a000c001800", "user": "0018002800500090012002400c7e300440087f10022004c005000a000c001800", "noto": "0018003800500090012006400c7e100460087f30026004c005000a000c001800"}, {"idx": 7, "cp": 9917, "ch": "⚽", "name": "soccer ball", "flagged": false, "active": "07e0183838247ce263e2c1fbc1f7c3f3a6e3f823f82378367c7e33fc187807e0", "v2": "07e0183838247ce263e2c1fbc1f7c3f3a6e3f823f82378367c7e33fc187807e0", "user": "07e0183838247ce263e2c1fbc1f7c3f3a6e3f823f82378367c7e33fc187807e0", "noto": "07e0183838247ce263e2c1fbc1f7c3f3a6e3f823f82378367c7e33fc187807e0"}, {"idx": 8, "cp": 9925, "ch": "⛅", "name": "sun behind cloud", "flagged": false, "active": "0000222092404a802d6018a03098e1043704388458866001200120031ffe0000", "v2": "0000222092404a802d6018a03098e1043704388458866001200120031ffe0000", "user": "0000222092404a802d6018a03098e1043704388458866001200120031ffe0000", "noto": "0000010003003b002f6019a0f098e1043704388458866001200120031ffe0000"}, {"idx": 9, "cp": 9928, "ch": "⛈", "name": "cloud with lightning and rain", "flagged": false, "active": "00f0031802041e0411042106c001800180017ffe008009820ba2232822080000", "v2": "00f0031802041e0411042106c001800180017ffe008009820ba2232822080000", "user": "00f0031802041e0411042106c001800180017ffe0802288a2288022010240000", "noto": "00f0031802041e0411042106c001800180017ffe02e4362c23cc098009800800"}, {"idx": 10, "cp": 9968, "ch": "⛰", "name": "mountain", "flagged": false, "active": "00000080018002c006c006600ad00af816c8378c5f7f5efffbbf7ffe0ff00000", "v2": "00000080018002c006c006600ad00af816c8378c5f7f5efffbbf7ffe0ff00000", "user": "00000080018002c006c006600ad00af816c8378c5f7f5efffbbf7ffe0ff00000", "noto": "00000080018002c006c006600ad00af816c8378c5f7f5efffbbf7ffe0ff00000"}, {"idx": 11, "cp": 9973, "ch": "⛵", "name": "sailboat", "flagged": false, "active": "004000c001c002e004a00890099011981188218821843ffc0780ffe0403e3ffe", "v2": "004000c001c002e004a00890099011981188218821843ffc0780ffe0403e3ffe", "user": "004000c001c002e004a00890099011981188218821843ffc0780ffe0403e3ffe", "noto": "004000c001c002e004a00890099011981188218821843ffc0780ffe0403e3ffe"}, {"idx": 12, "cp": 9978, "ch": "⛺", "name": "tent", "flagged": false, "active": "000000000f0011f01050104820a820a44134c15282dbc6cd3dff078000000000", "v2": "000000000f0011f01050104820a820a44134c15282dbc6cd3dff078000000000", "user": "000000000f0011f01050104820a820a44134c15282dbc6cd3dff078000000000", "noto": "000000000f0011f01050104820a820a44134c15082dbc6cd3dff078000000000"}, {"idx": 13, "cp": 9989, "ch": "✅", "name": "check mark", "flagged": false, "active": "fffffffffff7ffe3ffc7ff8fcf9fc71fe63fe47fe0fff0fff1fffbffffffffff", "v2": "fffffffffff7ffe3ffc7ff8fcf9fc71fe63fe47fe0fff0fff1fffbffffffffff", "user": "fffffffffff7ffe3ffc7ff8fcf9fc71fe63fe47fe0fff0fff1fffbffffffffff", "noto": "fffffffffff7ffe3ffc7ff8fcf9fc71fe63fe47fe0fff0fff1fffbffffffffff"}, {"idx": 14, "cp": 9992, "ch": "✈", "name": "airplane", "flagged": false, "active": "4007f8df67b338420c86038c031a02360464c8a4f914361a2c0a3c0e06060602", "v2": "4007f8df67b338420c86038c031a02360464c8a4f914361a2c0a3c0e06060602", "user": "4007f8df67b338420c86038c031a02360464c8a4f914361a2c0a3c0e06060602", "noto": "4007f8df67b338420c86038c031a02360464c8a4f914361a2c0a3c0e06060602"}, {"idx": 15, "cp": 9995, "ch": "✋", "name": "raised hand", "flagged": false, "active": "03000ec00ae03aa02aa02aa02aac22b4202420c8219821102110202030601f80", "v2": "03000ec00ae03aa02aa02aa02aac22b4202420c8219821102110202030601f80", "user": "03000ec00ae03aa02aa02aa02aac22b4202420c8219821102110202030601f80", "noto": "03000ec00ae03aa06aa06aa06aac62b6602420c8219821102110202030601f80"}, {"idx": 16, "cp": 9996, "ch": "✌", "name": "victory hand", "flagged": false, "active": "031804a804a806a802e807481d48250825f832081e0c1184106c1008081007e0", "v2": "031804a804a806a802e807481d48250825f832081e0c1184106c1008081007e0", "user": "031804a804a806a802e807481d48250825f832081e0c1184106c1008081007e0", "noto": "031804ac04ac06a802e807481d48250825f836081e0c11e4106c1008081007e0"}, {"idx": 17, "cp": 10024, "ch": "✨", "name": "sparkles", "flagged": false, "active": "1000102038201060105000500098070701080090205020607020202020200000", "v2": "1000102038201060105000500098070701080090205020607020202020200000", "user": "1000102038201060105000500098070701080090205020607020202020200000", "noto": "00001820182034603c60185008980707370f30906850cc603060302030200000"}, {"idx": 18, "cp": 10052, "ch": "❄", "name": "snowflake", "flagged": false, "active": "03c0066023447bdec9935dba7ffe024002407ffe5dbac9937bde2344066003c0", "v2": "03c0066023447bdec9935dba7ffe024002407ffe5dbac9937bde2344066003c0", "user": "03c0066023447bdec9935dba7ffe024002407ffe5dbac9937bde2344066003c0", "noto": "018007c015a87a5ef99b6da65ada25a465a45bda6db6f99f3a5c05e003c00180"}, {"idx": 19, "cp": 10060, "ch": "❌", "name": "cross mark", "flagged": false, "active": "e006f00ff81f7c3e3e7c1ff80ff007e007e00ff01ff83e7c7c3ef81ff00f6006", "v2": "e006f00ff81f7c3e3e7c1ff80ff007e007e00ff01ff83e7c7c3ef81ff00f6006", "user": "e006f00ff81f7c3e3e7c1ff80ff007e007e00ff01ff83e7c7c3ef81ff00f6006", "noto": "e006f00ff81f7c3e3e7c1ff80ff007e007e00ff01ff83e7c7c3ef81ff00f6006"}, {"idx": 20, "cp": 10067, "ch": "❓", "name": "question mark", "flagged": false, "active": "07e00ff01e701c3800380038007000e001c0018001800000018003c003c00180", "v2": "07e00ff01e701c3800380038007000e001c0018001800000018003c003c00180", "user": "07e00ff01e701c3800380038007000e001c0018001800000018003c003c00180", "noto": "07e00ff01e701c3800380038007000e001c0018001800000018003c003c00380"}, {"idx": 21, "cp": 10071, "ch": "❗", "name": "exclamation mark", "flagged": false, "active": "03c003c003c003c003c003c003c001800180018001800000018003c003c00180", "v2": "03c003c003c003c003c003c003c001800180018001800000018003c003c00180", "user": "03c003c003c003c003c003c003c001800180018001800000018003c003c00180", "noto": "03c003c001c001c001800180018001800180018001800000018003c003c00180"}, {"idx": 22, "cp": 10084, "ch": "❤", "name": "heart", "flagged": false, "active": "00003c3c7e7effffffffffffffffffff7ffe3ffc1ff80ff007e003c001800000", "v2": "00003c3c7e7effffffffffffffffffff7ffe3ffc1ff80ff007e003c001800000", "user": "00003c3c7e7effffffffffffffffffff7ffe3ffc1ff80ff007e003c001800000", "noto": "18187e7e6bc7a985aa05aa05aa05ea076a062a043a0c1a180c30066001800000"}, {"idx": 23, "cp": 11088, "ch": "⭐", "name": "star", "flagged": false, "active": "01800180024002400420fc3f800140022004100810081008100813c81c381008", "v2": "01800180024002400420fc3f800140022004100810081008100813c81c381008", "user": "01800180024002400420fc3f800140022004100810081008100813c81c381008", "noto": "01800180024002400420fc3f800140022004100810081008100813c81c381018"}, {"idx": 24, "cp": 127384, "ch": "🆘", "name": "SOS", "flagged": false, "active": "ffffffffffffffffce73b5adbdafcdb3f5bdf5bdb5adce73ffffffffffffffff", "v2": "ffffffffffffffffce73b5adbdafcdb3f5bdf5bdb5adce73ffffffffffffffff", "user": "ffffffffffffffffce73b5adbdafcdb3f5bdf5bdb5adce73ffffffffffffffff", "noto": "ffffffffffffffffee7384219dafc9a3e1b3f5b98423ce77ffffffffffffffff"}, {"idx": 25, "cp": 127752, "ch": "🌈", "name": "rainbow", "flagged": false, "active": "000700180020004f00900120024f04901d202247258848504020801080107ff0", "v2": "000700180020004f00900120024f04901d202247258848504020801080107ff0", "user": "000700180020004f00900120024f04901d202247258848504020801080107ff0", "noto": "000700380060019f033006cf049009671e5822b021a042404220801080107ff0"}, {"idx": 26, "cp": 127754, "ch": "🌊", "name": "water wave", "flagged": false, "active": "03e00c1810282218410841e49f1c81048180818080c080e09e18730e43ff007c", "v2": "03e00c1810282218410841e49f1c81048180818080c080e09e18730e43ff007c", "user": "03e00c1810282218410841e49f1c81048180818080c080e09e18730e43ff007c", "noto": "03e00c1810282218418841e49f18810081809f80bfc0bfe0bff87ffe43ff007c"}, {"idx": 27, "cp": 127757, "ch": "🌍", "name": "globe", "flagged": false, "active": "07e01c783e1c7e0e7c069c3d8c7e847d863d839d839d431a431a2214181807e0", "v2": "07e01c783e1c7e0e7c069c3d8c7e847d863d839d839d431a431a2214181807e0", "user": "07e01e183c0478827722e383e00fc05fc01fe01ff83f7c3e7c3e3e7c1ff807e0", "noto": "07e01e183c0478827722e383e00fc05fc01fe01ff83f7c3e7c3e3e7c1ff807e0"}, {"idx": 28, "cp": 127769, "ch": "🌙", "name": "crescent moon", "flagged": false, "active": "0010001c000c000a0009000900090019001100318061e1825e04200c183007e0", "v2": "0010001c000c000a0009000900090019001100318061e1825e04200c183007e0", "user": "0010001c000c000a0009000900090019001100318061e1825e04200c183007e0", "noto": "0010001c000c000a0009000900090019001100318061e1825e04200c183007e0"}, {"idx": 29, "cp": 127773, "ch": "🌝", "name": "full moon face", "flagged": false, "active": "07e01818200c4006400280018e718c6181018101824141826006300c181807e0", "v2": "07e01818200c4006400280018e718c6181018101824141826006300c181807e0", "user": "07e01818200c4006400280018e718c6181018101824141826006300c181807e0", "noto": "07e01818200c4006400280018f7188a18081800183c140826006300c181807e0"}, {"idx": 30, "cp": 127783, "ch": "🌧", "name": "cloud with rain", "flagged": false, "active": "000003c00c301008200440028001800140023ffc000011102220088811100000", "v2": "000003c00c301008200440028001800140023ffc000011102220088811100000", "user": "00f0031802041e0411042106c001800180017ffe0004318c218c04200c600c60", "noto": "00f0031802041e0411042106c001800180017ffe0004318c218c04200c600c60"}, {"idx": 31, "cp": 127788, "ch": "🌬", "name": "wind face", "flagged": false, "active": "0000fe008e0096009e00b20ea313ad21a32d83e2c322813cbe00c00080000000", "v2": "0000fe008e0096009e00b20ea313ad21a32d83e2c322813cbe00c00080000000", "user": "0000fe008e0096009e00b20ea313ad21a32d83e2c322813cbe00c00080000000", "noto": "0000fe008e0096009e00b20ea31fad37a3fd8336c33a813cbe00c00080000000"}, {"idx": 32, "cp": 127789, "ch": "🌭", "name": "hot dog", "flagged": false, "active": "000030007e007500bc809e408b30878c876241be60f7301f180f060801f00000", "v2": "000030007e007500bc809e408b30878c876241be60f7301f180f060801f00000", "user": "000030007e007500bc809e408b30878c876241be60f7301f180f060801f00000", "noto": "000030007e007500bc809e408b30878c876241be60f7301f180f060801f00000"}, {"idx": 33, "cp": 127790, "ch": "🌮", "name": "taco", "flagged": false, "active": "000003c00c3c11c226814b815f01b701a602ae0cbc30acc0b9807e0038000000", "v2": "000003c00c3c11c226814b815f01b701a602ae0cbc30acc0b9807e0038000000", "user": "000003c00c3c11c226814b815f01b701a602ae0cbc30acc0b9807e0038000000", "noto": "000003c00c3c11c226814b815f01b701a602ae0cbc30acc0b9807e0038000000"}, {"idx": 34, "cp": 127794, "ch": "🌲", "name": "evergreen tree", "flagged": false, "active": "0180024002600c7008100e701998242424641bd8310cc823700e1ff001800180", "v2": "0180024002600c7008100e701998242424641bd8310cc823700e1ff001800180", "user": "0180024002600c7008100e701998242424641bd8310cc823700e1ff001800180", "noto": "0180024002600c7008100e701998242424641bd8310cc823700e1ff001800180"}, {"idx": 35, "cp": 127796, "ch": "🌴", "name": "palm tree", "flagged": false, "active": "018002b802e41e8c6010415c7a8210b225ee2de035702650025000d0009000f0", "v2": "018002b802e41e8c6010415c7a8210b225ee2de035702650025000d0009000f0", "user": "018002b802e41e8c6010415c7a8210b225ee2de035702650025000d0009000f0", "noto": "018002b802ec1e8c6010415c7b8210f225ee2da033702650025000d0009000f0"}, {"idx": 36, "cp": 127797, "ch": "🌵", "name": "cactus", "flagged": false, "active": "018003c0032017ac3b326b764b125b9a4b362f74293c3fa00f200360032001c0", "v2": "018003c0032017ac3b326b764b125b9a4b362f74293c3fa00f200360032001c0", "user": "018003c0032017ac3b326b764b125b9a4b362f74293c3fa00f200360032001c0", "noto": "018003c003a017ac3bbc7bb25bd27bde5bbe3ff429bc3fe00fe003e003e001c0"}, {"idx": 37, "cp": 127800, "ch": "🌸", "name": "cherry blossom", "flagged": false, "active": "03c004200420183860068001818183c1c3c363c6218420042004399c0bd00e70", "v2": "03c004200420183860068001818183c1c3c363c6218420042004399c0bd00e70", "user": "03c004200420183860068001818183c1c3c363c6218420042004399c0bd00e70", "noto": "02c007e0052018386836c003c3c383c183c16386210420042004399c0bd00c70"}, {"idx": 38, "cp": 127808, "ch": "🍀", "name": "four leaf clover", "flagged": false, "active": "0e701998318c40826086300c1e7820064182218411881ef80080008000800040", "v2": "0e701998318c40826086300c1e7820064182218411881ef80080008000800040", "user": "0e701998318c40826086300c1e7820064182218411881ef80080008000800040", "noto": "0e701998318c40826086300c1e7820064182218411881ef80080008000800040"}, {"idx": 39, "cp": 127809, "ch": "🍁", "name": "maple leaf", "flagged": false, "active": "018003c0066004200520fd3f4522510a6916646623cc41863dbc07e001800180", "v2": "018003c0066004200520fd3f4522510a6916646623cc41863dbc07e001800180", "user": "018003c0066004200520fd3f4522510a6916646623cc41863dbc07e001800180", "noto": "018003c0066004200520fd3f4522510a6916646623cc41863dbc056001000180"}, {"idx": 40, "cp": 127812, "ch": "🍄", "name": "mushroom", "flagged": false, "active": "07e01c782c6c7cc6efe2863f8413cc137e3e3ffc0820082008100810083007e0", "v2": "07e01c782c6c7cc6efe2863f8413cc137e3e3ffc0820082008100810083007e0", "user": "07e01c782c6c7cc6efe2863f8413cc137e3e3ffc0820082008100810083007e0", "noto": "07e01c782c6c7fc6efe6c63fc43bcc3b7e3e3ffc0820082008100810083007e0"}, {"idx": 41, "cp": 127817, "ch": "🍉", "name": "watermelon", "flagged": false, "active": "000030005c006380a0e0a818a006a425a10ba017d06f6f9f38f61fec0ff801c0", "v2": "000030005c006380a0e0a818a006a425a10ba017d06f6f9f38f61fec0ff801c0", "user": "000030005c006380a0e0a818a006a425a10ba017d06f6f9f38f61fec0ff801c0", "noto": "000030005c006380a0e0a818a006a425a10ba017d06f6f9f38f61fec0ff801c0"}, {"idx": 42, "cp": 127820, "ch": "🍌", "name": "banana", "flagged": false, "active": "07800480044004400420062002201e3823cc4fa44a2255226b740ed4398c3f00", "v2": "07800480044004400420062002201e3823cc4fa44a2255226b740ed4398c3f00", "user": "07800480044004400420062002201e3823cc4fa44a2255226b740ed4398c3f00", "noto": "07800480044004400420062002201e3823cc4fa44a2655266b747ed4398c3f00"}, {"idx": 43, "cp": 127822, "ch": "🍎", "name": "apple", "flagged": false, "active": "0030007001e000801ff83ffc7ffe7fffffffffff7fff7ffe7ffe3ffc1ff80f70", "v2": "0030007001e000801ff83ffc7ffe7fffffffffff7fff7ffe7ffe3ffc1ff80f70", "user": "0030007001e000801ff83ffc7ffe7fffffffffff7fff7ffe7ffe3ffc1ff80f70", "noto": "0030007001e000801ff83ffc7ffe7fffffffffff7fff7ffe7ffe3ffc1ff80f70"}, {"idx": 44, "cp": 127825, "ch": "🍑", "name": "peach", "flagged": false, "active": "3c3c0ff01ffc608640428041804180218021804140424042204418180e700180", "v2": "3c3c0ff01ffc608640428041804180218021804140424042204418180e700180", "user": "3c3c0ff01ffc608640428041804180218021804140424042204418180e700180", "noto": "3c3c3ffc1ffc608640428041804180018021804140424042204418180e700180"}, {"idx": 45, "cp": 127826, "ch": "🍒", "name": "cherries", "flagged": false, "active": "07f0081030601fc00b0008800440042004781fac2cb444824082208431f81f00", "v2": "07f0081030601fc00b0008800440042004781fac2cb444824082208431f81f00", "user": "07f0081030601fc00b0008800440042004781fac2cb444824082208431f81f00", "noto": "07f0081030601fc00b0008800440042004781fac2cb464866086208431f81f00"}, {"idx": 46, "cp": 127827, "ch": "🍓", "name": "strawberry", "flagged": false, "active": "222023c03ff01f883fd4bf847f027f4af80259022022280a130208220782007c", "v2": "222023c03ff01f883fd4bf847f027f4af80259022022280a130208220782007c", "user": "222023c03ff01f883fd4bf847f027f4af80259022022280a130208220782007c", "noto": "200023c03ff01f883fd43f847f027f4af80259022022280a130308230782007c"}, {"idx": 47, "cp": 127828, "ch": "🍔", "name": "hamburger", "flagged": false, "active": "0ff010182004428240024003e0079ffa6002fcfe5ff6781e7e7e4ff6300c0ff0", "v2": "0ff010182004428240024003e0079ffa6002fcfe5ff6781e7e7e4ff6300c0ff0", "user": "0ff010182004428240024003e0079ffa6002fcfe5ff6781e7e7e4ff6300c0ff0", "noto": "0ff010182004428240024003e0079ffa6002fcfe5ff6781e7e7e4ff6300c0ff0"}, {"idx": 48, "cp": 127829, "ch": "🍕", "name": "pizza", "flagged": false, "active": "01f80604081c11e82338663c4a045b64376c0a0c05c2039a01ea003a000e0006", "v2": "01f80604081c11e82338663c4a045b64376c0a0c05c2039a01ea003a000e0006", "user": "01f80604081c11e82338663c4a045b64376c0a0c05c2039a01ea003a000e0006", "noto": "01f80604081c11e82338663c4a045b64376c0a0c05c2039a01aa00ba00b600ce"}, {"idx": 49, "cp": 127839, "ch": "🍟", "name": "french fries", "flagged": false, "active": "03000ef83aae7bbc2f5c2b541ad41ab81eb80ff80ff80ff80ff00ff00ff007f0", "v2": "03000ef83aae7bbc2f5c2b541ad41ab81eb80ff80ff80ff80ff00ff00ff007f0", "user": "03000ef83aae7bbc2f5c2b541ad41ab81eb80ff80ff80ff80ff00ff00ff007f0", "noto": "03000ef83aae7bbc2f5c2b541ad41ab81eb80ff80ff80ff80ff00ff00ff007f0"}, {"idx": 50, "cp": 127843, "ch": "🍣", "name": "sushi", "flagged": false, "active": "0000000000000000000000007f80dee0cdf0fbd84fbc437c20f41808061801e0", "v2": "0000000000000000000000007f80dee0cdf0fbd84fbc437c20f41808061801e0", "user": "0ff014f8290e2f3230c3103d7f99dfe7cff4fff84ffc43f820f41808061801e0", "noto": "0ff014f8290e2f3230c3103d7f99dfe7cff4fff84ffc43f820f41808061801e0"}, {"idx": 51, "cp": 127849, "ch": "🍩", "name": "doughnut", "flagged": false, "active": "000003c00ff03ffc7feef81aabdffc3ffff7ffdf3ffc43c22004181807e00000", "v2": "000003c00ff03ffc7feef81aabdffc3ffff7ffdf3ffc43c22004181807e00000", "user": "000003c00ff03ffc7feef81aabdffc3ffff7ffdf3ffc43c22004181807e00000", "noto": "000003c00ff03ffc7feef81aabdffc3ffff7ffdf3ffc43c22004181807e00000"}, {"idx": 52, "cp": 127850, "ch": "🍪", "name": "cookie", "flagged": false, "active": "07c0182026104610400880c698c19801801983198301480240622064181807e0", "v2": "07c0182026104610400880c698c19801801983198301480240622064181807e0", "user": "07c00cf03ce8298471eec8878c35810db0018631c673600638cc1ef80fe00380", "noto": "07c00cf03ce8298471eec8878c35810db0018631c673600638cc1ef80fe00380"}, {"idx": 53, "cp": 127863, "ch": "🍷", "name": "wine glass", "flagged": false, "active": "07e007e004200810081008300ef00ff007e003c001800180018007e0042007e0", "v2": "07e007e004200810081008300ef00ff007e003c001800180018007e0042007e0", "user": "07e007e004200810081008300ef00ff007e003c001800180018007e0042007e0", "noto": "07e007e004200810081008300ef00ff007e003c001800180018007e0042007e0"}, {"idx": 54, "cp": 127866, "ch": "🍺", "name": "beer mug", "flagged": false, "active": "0780184010602010201033d82fec2fec2ee42fe42fec2fec2fe82f9020301fc0", "v2": "0780184010602010201033d82fec2fec2ee42fe42fec2fec2fe82f9020301fc0", "user": "0780184010602010201033d82fec2fec2ee42fe42fec2fec2fe82f9020301fc0", "noto": "0780184010602010203033f02fec2ff42eee2ff42ffc2ff82fe02f9020301fc0"}, {"idx": 55, "cp": 127873, "ch": "🎁", "name": "wrapped gift", "flagged": false, "active": "3c3c23c422442244eff7be7d966975af5c3a57ea54aa54aa74ae3cbc06e00180", "v2": "3c3c23c422442244eff7be7d966975af5c3a57ea54aa54aa74ae3cbc06e00180", "user": "3c3c23c422442244eff7be7d966975af5c3a57ea54aa54aa74ae3cbc06e00180", "noto": "3c3c23c422442244eff7be7d966975af5c3a57ea54aa54aa74ae3cbc06e00180"}, {"idx": 56, "cp": 127874, "ch": "🎂", "name": "birthday cake", "flagged": false, "active": "11103bb81110111011103ff840044c64739c40044fe440047ffcfffe7ffc0000", "v2": "11103bb81110111011103ff840044c64739c40044fe440047ffcfffe7ffc0000", "user": "042004a005a0042005a00ff035ac69965dba499261826006766e3ffc1ffc0ff0", "noto": "042004a005a0042005a00ff035ac69965dba499261826006766e3ffc1ffc0ff0"}, {"idx": 57, "cp": 127881, "ch": "🎉", "name": "party popper", "flagged": false, "active": "031026420402c78306ba17260f2812e015d3314428e46d3c53c36f10bc02e000", "v2": "031026420402c78306ba17260f2812e015d3314428e46d3c53c36f10bc02e000", "user": "031026420402c78306ba17260f2812e015d3314428e46d3c53c36f10bc02e000", "noto": "031026420402c78306ba17260f2812e015d3314428e46d3c53c36f10bc02e000"}, {"idx": 58, "cp": 127890, "ch": "🎒", "name": "backpack", "flagged": false, "active": "07303d7c33ec3e4661a64ca69c5680568036bf36a2a4bea4a2acbf3840203fc0", "v2": "07303d7c33ec3e4661a64ca69c5680568036bf36a2a4bea4a2acbf3840203fc0", "user": "07303d7c33ec3e4661a64ca69c5680568036bf36a2a4bea4a2acbf3840203fc0", "noto": "07303d7c3bfc3e6e61ae4ca69c5780578037bf37c2a5bea7a2afbf3840203fc0"}, {"idx": 59, "cp": 127908, "ch": "🎤", "name": "microphone", "flagged": false, "active": "003c004200e10091008901c702e6047c0920184031806300c6008c0098006000", "v2": "003c004200e10091008901c702e6047c0920184031806300c6008c0098006000", "user": "003c004200e10091008901c702e6047c0920184031806300c6008c0098006000", "noto": "003c004200e10091008901c702e6047c0920184031806300c6008c0098006000"}, {"idx": 60, "cp": 127911, "ch": "🎧", "name": "headphone", "flagged": false, "active": "07e0181823c46c365812500a500a600e4c34742c666446624662666622441e78", "v2": "07e0181823c46c365812500a500a600e4c34742c666446624662666622441e78", "user": "07e0181823c46c365812500a500a600e4c34742c666446624662666622441e78", "noto": "07e0181823c46c365812d00bd00be00f4c36742e766c566a566a6e762a541e78"}, {"idx": 61, "cp": 127918, "ch": "🎮", "name": "video game", "flagged": false, "active": "0000000018183ffc600448125c2a8811824180018ff188119009f00f00000000", "v2": "0000000018183ffc600448125c2a8811824180018ff188119009f00f00000000", "user": "0000000018183ffc600448125c2a8811824180018ff188119009f00f00000000", "noto": "0000000018183ffc60045832582a83d183c18001cff9c8159009f00f00000000"}, {"idx": 62, "cp": 127919, "ch": "🎯", "name": "direct hit", "flagged": false, "active": "07c01870339e4c6e539fa47aa87aabeaabaaa82aa45a53946c6c33981c6007c0", "v2": "07c01870339e4c6e539fa47aa87aabeaabaaa82aa45a53946c6c33981c6007c0", "user": "07c01870339e4c6e539fa47aa87aabeaabaaa82aa45a53946c6c33981c6007c0", "noto": "07c0187033984c6e539fa45fa83eabeaabaaa82aa45a53946c6c33981c6007c0"}, {"idx": 63, "cp": 127922, "ch": "🎲", "name": "game die", "flagged": false, "active": "03c00c30318c43c2e18798198661a3cd818d8481a0b180b16486308c0db003e0", "v2": "03c00c30318c43c2e18798198661a3cd818d8481a0b180b16486308c0db003e0", "user": "03c00c30318c43c2e18798198661a3cd818d8481a0b180b16486308c0db003e0", "noto": "03c00c30318c43c2e1879819a665b3cd81818099809184a166e6328c0db003e0"}, {"idx": 64, "cp": 127925, "ch": "🎵", "name": "musical note", "flagged": false, "active": "003e0ffe0ffe0ffe0e060c060c060c060c060c060c0e0c1e3c3e7c3e781c7800", "v2": "003e0ffe0ffe0ffe0e060c060c060c060c060c060c0e0c1e3c3e7c3e781c7800", "user": "003e0ffe0ffe0ffe0e060c060c060c060c060c060c0e0c1e3c3e7c3e781c7800", "noto": "003e0ffe0ffe0ffe0e060c060c060c060c060c060c0e0c1e3c3e7c3e781c7800"}, {"idx": 65, "cp": 127928, "ch": "🎸", "name": "guitar", "flagged": false, "active": "0006001d0013002c065006a00f400ec03b806560cac0d580eb0077003e001c00", "v2": "0006001d0013002c065006a00f400ec03b806560cac0d580eb0077003e001c00", "user": "0006001d0013002c065006a00f400ec03b806560cac0d580eb0077003e001c00", "noto": "0006001d0013002c065006a00f400ec03b8072e0f5c0eb80ef007f003e001c00"}, {"idx": 66, "cp": 127942, "ch": "🏆", "name": "trophy", "flagged": false, "active": "07e0781e97e990099009500a381c18180c301bd80240024007e006600ff00ff0", "v2": "07e0781e97e990099009500a381c18180c301bd80240024007e006600ff00ff0", "user": "07e0781e97e990099009500a381c18180c301bd80240024007e006600ff00ff0", "noto": "07e0781e97e990099409540a3c1c1a180c301bd80240024007e006600ff00ff0"}, {"idx": 67, "cp": 127968, "ch": "🏠", "name": "house", "flagged": false, "active": "0180324035a03a5034282814500ae00741825ffa53ca534a6bd67ffe7ffe07e0", "v2": "0180324035a03a5034282814500ae00741825ffa53ca534a6bd67ffe7ffe07e0", "user": "0180324035a03a5034282814500ae00741825ffa53ca534a6bd67ffe7ffe07e0", "noto": "0180324035a03a5034282814500ae00741825ff857aa57aa6b947ffe3ffc07e0"}, {"idx": 68, "cp": 128013, "ch": "🐍", "name": "snake", "flagged": false, "active": "0f00108024402040f04048400880190011e03210228826cb3189100a0c3c03e0", "v2": "0f00108024402040f04048400880190011e03210228826cb3189100a0c3c03e0", "user": "0f00108024402040f04048400880190011e03210228826cb3189100a0c3c03e0", "noto": "0f00108026402040704068400880190011e03210228826cb3189100a0c3c03e0"}, {"idx": 69, "cp": 128020, "ch": "🐔", "name": "chicken", "flagged": false, "active": "037007f01ff03fe03f2019186e8c8964fe023d123d421821100114071edc0360", "v2": "037007f01ff03fe03f2019186e8c8964fe023d123d421821100114071edc0360", "user": "037007f01ff03fe03f2019186e8c8964fe023d123d421821100114071edc0360", "noto": "037007f01ff03fe03f2019186e8c8964fe023d123d421821100114071edc0360"}, {"idx": 70, "cp": 128029, "ch": "🐝", "name": "honeybee", "flagged": false, "active": "10e0c9b0261c36363e62c2429984990c81fbc34a476e3d2e35ac11a80ff00000", "v2": "10e0c9b0261c36363e62c2429984990c81fbc34a476e3d2e35ac11a80ff00000", "user": "10e0c9b0261c36363e62c2429984990c81fbc34a476e3d2e35ac11a80ff00000", "noto": "10e0c9b0261c36363e62c2429984990c81fbc34a476e3f2e37ac1af804800080"}, {"idx": 71, "cp": 128034, "ch": "🐢", "name": "turtle", "flagged": false, "active": "000003f00618093419da648b828ba947816e91fac002603e2f20392000c00000", "v2": "000003f00618093419da648b828ba947816e91fac002603e2f20392000c00000", "user": "000003f00618093419da648b828ba947816e91fac002603e2f20392000c00000", "noto": "000003f004180c341dd8648b8287a94f81ee91fac002603e0f20392000c00000"}, {"idx": 72, "cp": 128039, "ch": "🐧", "name": "penguin", "flagged": false, "active": "07c01de03fe007a00f20087010f010f810f810f818f818780438021c03e002c0", "v2": "07c01de03fe007a00f20087010f010f810f810f818f818780438021c03e002c0", "user": "07c01de03fe007a00f20087010f010f810f810f818f818780438021c03e002c0", "noto": "07c01fe03fe007a00f20087010f010f810f810f818f818780438021c03e002c0"}, {"idx": 73, "cp": 128040, "ch": "🐨", "name": "koala", "flagged": false, "active": "000000007ffe7c3ec813d00be00765a665a621842184200411880c3003c00000", "v2": "000000007ffe7c3ec813d00be00765a665a621842184200411880c3003c00000", "user": "000000007ffe7c3ec813d00be00765a665a621842184200411880c3003c00000", "noto": "000008107ffe7c3ec80bd00be00765a665b623c42184200411880c3003c00000"}, {"idx": 74, "cp": 128046, "ch": "🐮", "name": "cow", "flagged": false, "active": "00000420f7ff9e199f0b7f0e19681f081ff8300824242664200410080ff00000", "v2": "00000420f7ff9e199f0b7f0e19681f081ff8300824242664200410080ff00000", "user": "00000420f7ff9e199f0b7f0e19681f081ff8300824242664200410080ff00000", "noto": "04200420f7ffae1dbf0f7f0e1d681f481ff8300824242664200410080ff00180"}, {"idx": 75, "cp": 128047, "ch": "🐯", "name": "tiger", "flagged": false, "active": "3bdc47e2b3cea1855c3a5c3ac003eff5a995f10fa7d5842167c61818046003c0", "v2": "3bdc47e2b3cea1855c3a5c3ac003eff5a995f10fa7d5842167c61818046003c0", "user": "3bdc47e2b3cea1855c3a5c3ac003eff5a995f10fa7d5842167c61818046003c0", "noto": "3bdc47e2b3cea3c54c3a5c3ac003eff5a995f10fafd585a167c61818046003c0"}, {"idx": 76, "cp": 128048, "ch": "🐰", "name": "rabbit", "flagged": false, "active": "0e70124816681628142817e80990081008100a50700e118873ce1248199807e0", "v2": "0e70124816681628142817e80990081008100a50700e118873ce1248199807e0", "user": "0e70124816681628142817e80990081008100a50700e118873ce1248199807e0", "noto": "0e7012481668162814a815a80990081008100a501008318c73cc1248199807e0"}, {"idx": 77, "cp": 128049, "ch": "🐱", "name": "cat", "flagged": false, "active": "0000300c481257ea53da53ca400240044c32edb7218423c4f00f181807e00000", "v2": "0000300c481257ea53da53ca400240044c32edb7218423c4f00f181807e00000", "user": "0000300c481257ea53da53ca400240044c32edb7218423c4f00f181807e00000", "noto": "0000300c481257ea53da53ca400240044c32edb7e18723c4700e181807e00000"}, {"idx": 78, "cp": 128053, "ch": "🐵", "name": "monkey", "flagged": false, "active": "0ff0300c4662c993a815aa55aa55c813500a4002442243c22004181807e00000", "v2": "0ff0300c4662c993a815aa55aa55c813500a4002442243c22004181807e00000", "user": "000003e00c3010082e74298c700e86698991900957ea2a44366c181807e00000", "noto": "000003e00c3010082e74298c700e8669c993d00b57ea2bdc367c181807e00000"}, {"idx": 79, "cp": 128054, "ch": "🐶", "name": "dog", "flagged": false, "active": "00003ffc7c3ef81ff00ff03ff07ff46f6c4e213c210413c819980c3003c00000", "v2": "00003ffc7c3ef81ff00ff03ff07ff46f6c4e213c210413c819980c3003c00000", "user": "00003ffc7c3ef81ff00ff03ff07ff46f6c4e213c210413c819980c3003c00000", "noto": "00003ffc7c3ef81ff00ff03ff07ff47f6c7e21fc21a413c819980c3003c00000"}, {"idx": 80, "cp": 128055, "ch": "🐷", "name": "pig", "flagged": false, "active": "00003ffcc00390099009700e400288118bd187e187e143c247e2300c0ff00000", "v2": "00003ffcc00390099009700e400288118bd187e187e143c247e2300c0ff00000", "user": "00003ffcc00390099009700e400288118bd187e187e143c247e2300c0ff00000", "noto": "10083ffcc0039009f00f700e400288118fd187e187e143c247e2300c0ff00180"}, {"idx": 81, "cp": 128056, "ch": "🐸", "name": "frog", "flagged": false, "active": "00003c3c42424bd2581a581a80018241b81db7ed8c3143c26006181807e00000", "v2": "00003c3c42424bd2581a581a80018241b81db7ed8c3143c26006181807e00000", "user": "00003c3c42424bd2581a581a80018241b81db7ed8c3143c26006181807e00000", "noto": "00003c3c42424bd2581a581280018241b83db3cd8c3143c26006181807e00000"}, {"idx": 82, "cp": 128058, "ch": "🐺", "name": "wolf", "flagged": false, "active": "700e4ff2781e581a400220042424442280018c31d24b5b9a29941ff8066003c0", "v2": "700e4ff2781e581a400220042424442280018c31d24b5b9a29941ff8066003c0", "user": "700e4ff2781e581a400220042424442280018c31d24b5b9a29941ff8066003c0", "noto": "700e4ff2781e581a4002200424244c2280038c33d24b5b9a29940ff0066003c0"}, {"idx": 83, "cp": 128059, "ch": "🐻", "name": "bear", "flagged": false, "active": "300c4ff29ff9bffd7ffe7ffe73cef24ffc3ff99ff99ff81f789e3e7c1ff803c0", "v2": "300c4ff29ff9bffd7ffe7ffe73cef24ffc3ff99ff99ff81f789e3e7c1ff803c0", "user": "300c4ff29ff9bffd7ffe7ffe73cef24ffc3ff99ff99ff81f789e3e7c1ff803c0", "noto": "300c4ff29ff9bffd7ffe7ffe77eef24ffc3ff99ff99ff81f789e3e7c1ff803c0"}, {"idx": 84, "cp": 128060, "ch": "🐼", "name": "panda", "flagged": false, "active": "000033cc7c3e700e600644224e729e79b66dbc3d99d9818143c2300c0ff00000", "v2": "000033cc7c3e700e600644224e729e79b66dbc3d99d9818143c2300c0ff00000", "user": "000033cc7c3e700e600644224e729e79b66dbc3d99d9818143c2300c0ff00000", "noto": "00003bfc7c3e700e600644224e729e79be7dbc3d99d9818143c2300c0ff00000"}, {"idx": 85, "cp": 128062, "ch": "🐾", "name": "paw prints", "flagged": false, "active": "0000060036003000c600de003e003c000003001b00d800c3001f003f003e0000", "v2": "0000060036003000c600de003e003c000003001b00d800c3001f003f003e0000", "user": "0000060036003000c600de003e003c000003001b00d800c3001f003f003e0000", "noto": "040036003780f180ce005f003f0018000009006f006b01a001de00bf003e0010"}, {"idx": 86, "cp": 128064, "ch": "👀", "name": "eyes", "flagged": false, "active": "000000003c3c624641c28181a121b121b131b1318181418262423c3c00000000", "v2": "000000003c3c624641c28181a121b121b131b1318181418262423c3c00000000", "user": "000000003c3c624641c28181a121b121b131b1318181418262423c3c00000000", "noto": "000000003c3c624641c28181a1a1f1e1f971b1f18181418262423c3c00000000"}, {"idx": 87, "cp": 128070, "ch": "👆", "name": "pointing up", "flagged": false, "active": "070005000500050005e0055c35542c042c0430041004100408040404040803f8", "v2": "070005000500050005e0055c35542c042c0430041004100408040404040803f8", "user": "070005000500050005e0055c35542c042c0430041004100408040404040803f8", "noto": "070005000500050005e0055c35546c042c0630061006100408040404040803f8"}, {"idx": 88, "cp": 128071, "ch": "👇", "name": "pointing down", "flagged": false, "active": "1fc010602020201020082008202c203420342aac3aa007a000a000a000a000e0", "v2": "1fc010602020201020082008202c203420342aac3aa007a000a000a000a000e0", "user": "1fc010602020201020082008202c203420342aac3aa007a000a000a000a000e0", "noto": "1fc010602020201020086008602c603460362aac3aa007a000a000a000a000e0"}, {"idx": 89, "cp": 128072, "ch": "👈", "name": "pointing left", "flagged": false, "active": "0000000003c002300188ffc48003fe0108010e0108010e010403063c01c00000", "v2": "0000000003c002300188ffc48003fe0108010e0108010e010403063c01c00000", "user": "0000000003c002300188ffc48003fe0108010e0108010e010403063c01c00000", "noto": "0000010003c002300188ffc48001fe0108010e01080106010403073c01e00000"}, {"idx": 90, "cp": 128073, "ch": "👉", "name": "pointing right", "flagged": false, "active": "0000000001c00e40108023ffc001807f8010807080108070c0203ce007800000", "v2": "0000000001c00e40108023ffc001807f8010807080108070c0203ce007800000", "user": "0000000001c00e40108023ffc001807f8010807080108070c0203ce007800000", "noto": "0000008001c00e40118023ffc001807f8010807080108060c0203ce007800000"}, {"idx": 91, "cp": 128075, "ch": "👋", "name": "waving hand", "flagged": false, "active": "002000101f00149c12543934249632122912241118118c11c60103020186007c", "v2": "002000101f00149c12543934249632122912241118118c11c60103020186007c", "user": "002000101f00149c12543934249632122912241118118c11c60103020186007c", "noto": "006000501f40149c1254393424963212291224111811ac11c60103020186007c"}, {"idx": 92, "cp": 128076, "ch": "👌", "name": "OK hand", "flagged": false, "active": "070004800e600930049007c80c68139414d418442c442484330810080c1007e0", "v2": "070004800e600930049007c80c68139414d418442c442484330810080c1007e0", "user": "070004800e600930049007c80c68139414d418442c442484330810080c1007e0", "noto": "0700048006600530049007c80c68139416d418442c442484330810080c1007e0"}, {"idx": 93, "cp": 128077, "ch": "👍", "name": "thumbs up", "flagged": false, "active": "00c000a000a001200120067c0842f842c07ec0c2c082c07ec022f83e0c4403fc", "v2": "00c000a000a001200120067c0842f842c07ec0c2c082c07ec022f83e0c4403fc", "user": "00c000a000a001200120067c0842f842c07ec0c2c082c07ec022f83e0c4403fc", "noto": "00c000a000a001200120067c0842f846c07ec0c3c1bec022c022f83e0c4403fc"}, {"idx": 94, "cp": 128078, "ch": "👎", "name": "thumbs down", "flagged": false, "active": "03fc0c04f03ec022c022c1bec042c07ef8420842067c0120012000a000a000c0", "v2": "03fc0c04f03ec022c022c1bec042c07ef8420842067c0120012000a000a000c0", "user": "03fc0c04f03ec022c022c1bec042c07ef8420842067c0120012000a000a000c0", "noto": "03fc0c44f03ec022c022c1bec043c07ef8460842067c0120012000a000a000c0"}, {"idx": 95, "cp": 128079, "ch": "👏", "name": "clapping hands", "flagged": false, "active": "002406096dc25b70c9d6a4dad25aa90a940a480620061006080e040c023801f0", "v2": "002406096dc25b70c9d6a4dad25aa90a940a480620061006080e040c023801f0", "user": "002406282dc25b7049d664db5a5a6d0ab40ad80620061006080e040c023801f0", "noto": "002406282dc25b7049d664db5a5a6d0ab40ad80620061006080e040c023801f0"}, {"idx": 96, "cp": 128081, "ch": "👑", "name": "crown", "flagged": false, "active": "000000008001a815ee776bd67a5e4e7244226996299420043ffc20041ff803c0", "v2": "000000008001a815ee776bd67a5e4e7244226996299420043ffc20041ff803c0", "user": "000000008001a815ee776bd67a5e4e7244226996299420043ffc20041ff803c0", "noto": "08100c30adb5ae356db66ff67efe5e7a44226996299420043ffc20041ff803c0"}, {"idx": 97, "cp": 128123, "ch": "👻", "name": "ghost", "flagged": false, "active": "01f0060c04040b02133210327202c502b532d5421254186408040404030600fe", "v2": "01f0060c04040b02133210327202c502b532d5421254186408040404030600fe", "user": "01f0060c04040b02133210327202c502b532d5421254186408040404030600fe", "noto": "01f0060c04040b02132210e37721c7c3b5b275421654186408040404030600fc"}, {"idx": 98, "cp": 128125, "ch": "👽", "name": "alien", "flagged": false, "active": "07e01818300c60064002c0039c399e79de7b4e726006200413c80810042003c0", "v2": "07e01818300c60064002c0039c399e79de7b4e726006200413c80810042003c0", "user": "07e01818300c60064002c0039c399e79de7b4e726006200413c80810042003c0", "noto": "07e01818300c60064002c003bc3dbe7dfe7f5e7a6426200413c80810042003c0"}, {"idx": 99, "cp": 128128, "ch": "💀", "name": "skull", "flagged": false, "active": "07e0181810082004600640024c325e7a5e7a4db24182600610080d58055007f0", "v2": "07e0181810082004600640024c325e7a5e7a4db24182600610080d58055007f0", "user": "07e0181810082004600640024c325e7a5e7a4db24182600610080d58055007f0", "noto": "07e0181810082004600640024c325e7a5c7a4db241826006100814100d3007e0"}, {"idx": 100, "cp": 128142, "ch": "💎", "name": "gem stone", "flagged": false, "active": "00001ff8242448129009ffff481224241248099005a003c00180000000000000", "v2": "00001ff8242448129009ffff481224241248099005a003c00180000000000000", "user": "07e00ff0318c324c4c3acffbc9e34446244c14580ab0092005c0038001000000", "noto": "07e00ff0300c300c4c32fbdfc983766e2ff414280a500e6007c003c001800000"}, {"idx": 101, "cp": 128148, "ch": "💔", "name": "broken heart", "flagged": false, "active": "1c386666c3c38081810180818101408141022084310c18980d30046002400180", "v2": "1c386666c3c38081810180818101408141022084310c18980d30046002400180", "user": "1c386666c3c38081810180818101408141022084310c18980d30046002400180", "noto": "1c186666c1438281828182818281428141422144328c1a980eb007e001400000"}, {"idx": 102, "cp": 128149, "ch": "💕", "name": "two hearts", "flagged": false, "active": "0012003f003f39de462c80108010801040202040108009000600000000000000", "v2": "0012003f003f39de462c80108010801040202040108009000600000000000000", "user": "000e00710081008138814462821483cc8220801080108010802040c047807800", "noto": "000e00710081008138814462821483cc8220801080108010802040c047807800"}, {"idx": 103, "cp": 128161, "ch": "💡", "name": "light bulb", "flagged": false, "active": "07e00c3010081248234422c412481a580a5009900c2007e00620056002c00180", "v2": "07e00c3010081248234422c412481a580a5009900c2007e00620056002c00180", "user": "07e00c3010081248234422c412481a580a5009900c2007e00620056002c00180", "noto": "07e00c301008124833cc33cc13481a580a5009900c2007e00620076002c00180"}, {"idx": 104, "cp": 128164, "ch": "💤", "name": "zzz", "flagged": false, "active": "0000000003e0002000c000870101020203e4f0071000200040008000f0000000", "v2": "0000000003e0002000c000870101020203e4f0071000200040008000f0000000", "user": "0000000003e0002000c000870101020203e4f0071000200040008000f0000000", "noto": "0000004003c00040008000870103790293e41007300020002600380020000000"}, {"idx": 105, "cp": 128165, "ch": "💥", "name": "collision", "flagged": false, "active": "01004104228812900c600820f01e08201010600c08200c601290228841040100", "v2": "01004104228812900c600820f01e08201010600c08200c601290228841040100", "user": "00004086710c2d54032414930aeef3e027f413e613e620087da406ac08420040", "noto": "00004086710c2d54032414930aeef3e027f413e613e620087da406ac08420040"}, {"idx": 106, "cp": 128167, "ch": "💧", "name": "droplet", "flagged": false, "active": "008001800240024004200c1008101008100820042004240414081308081007e0", "v2": "008001800240024004200c1008101008100820042004240414081308081007e0", "user": "008001800240024004200c1008101008100820042004240414081308081007e0", "noto": "008001800240024004200c10081010081008300c300c340c14081308081007e0"}, {"idx": 107, "cp": 128169, "ch": "💩", "name": "pile of poo", "flagged": false, "active": "01800300078007e00ff01ff01ff8118c75aef18ffffff81f781e7c3e1ff807e0", "v2": "01800300078007e00ff01ff01ff8118c75aef18ffffff81f781e7c3e1ff807e0", "user": "01800300078007e00ff01ff01ff8118c75aef18ffffff81f781e7c3e1ff807e0", "noto": "01000300078007f00ff01ff01ff8198c762ef18ffffff81f781e7c3e1ff807e0"}, {"idx": 108, "cp": 128170, "ch": "💪", "name": "flexed biceps", "flagged": false, "active": "07800c401b4033c0258044004c00cc7884ce87028c018801910580f940023ffc", "v2": "07800c401b4033c0258044004c00cc7884ce87028c018801910580f940023ffc", "user": "07800c401b4033c0258044004c00cc7884ce87028c018801910580f940023ffc", "noto": "07800c401b4031c0278044004c00cc7884ce8f028e018801910580f940023ffc"}, {"idx": 109, "cp": 128172, "ch": "💬", "name": "speech balloon", "flagged": false, "active": "07e01ff82004400280038001999999998001c0036006300c13f016001c003000", "v2": "07e01ff82004400280038001999999998001c0036006300c13f016001c003000", "user": "07e01ff82004400280038001999999998001c0036006300c13f016001c003000", "noto": "07e01ff82004400280038001999999998001c0036006300c13f016001c003000"}, {"idx": 110, "cp": 128175, "ch": "💯", "name": "hundred points", "flagged": false, "active": "08007908129414a434a424a424a464a44318400041f81f83107c0f80f800c000", "v2": "08007908129414a434a424a424a464a44318400041f81f83107c0f80f800c000", "user": "08007908129414a434a424a424a464a44318400041f81f83107c0f80f800c000", "noto": "08083b7efada14d334f22ca22ca26da6473c400041f81f8310780f80f800c000"}, {"idx": 111, "cp": 128187, "ch": "💻", "name": "laptop", "flagged": false, "active": "00003ffc20042004200420042004200420043ffc40029ff983c1ffff00000000", "v2": "00003ffc20042004200420042004200420043ffc40029ff983c1ffff00000000", "user": "00003ffc20041ff81ff81ff81ff81ff81ff820046fbe692effff8001ffff0000", "noto": "00003ffc20041ff81ff81ff81ff81ff81ff820046fbe692effff8001ffff0000"}, {"idx": 112, "cp": 128205, "ch": "📍", "name": "round pushpin", "flagged": false, "active": "03c007e00ff00bf00df00ff007e003c001800180018001800180018001800180", "v2": "03c007e00ff00bf00df00ff007e003c001800180018001800180018001800180", "user": "03c007e00ff00bf00df00ff007e003c001800180018001800180018001800180", "noto": "03c007e00ff00bf80ff80ff007e003c001800180018001800180018001800180"}, {"idx": 113, "cp": 128225, "ch": "📡", "name": "satellite antenna", "flagged": false, "active": "7c088710c0f043606450689839142e1612120f910a610a7e0a401fe020101fe0", "v2": "7c088710c0f043606450689839142e1612120f910a610a7e0a401fe020101fe0", "user": "7c088710c0f043606450689839142e1612120f910a610a7e0a401fe020101fe0", "noto": "7c088718c1f041f0667078d838142c1612120f930a610bfe0bc01fe021101fe0"}, {"idx": 114, "cp": 128226, "ch": "📢", "name": "loudspeaker", "flagged": false, "active": "000c001e007e7f9f481f8819881188118819481f7f9f24fe121e110419000e00", "v2": "000c001e007e7f9f481f8819881188118819481f7f9f24fe121e110419000e00", "user": "000c001e007e7f9f481f8819881188118819481f7f9f24fe121e110419000e00", "noto": "000c001e007e7f1f481f881f88138813881f481f7f9f25fe131e110419000e00"}, {"idx": 115, "cp": 128241, "ch": "📱", "name": "mobile phone", "flagged": false, "active": "1ff811881ff81008166816681008166816681008100810081ff811881ff80000", "v2": "1ff811881ff81008166816681008166816681008100810081ff811881ff80000", "user": "1ff81ff8100817e815a817e815a815a81708100810081008100817e810081ff8", "noto": "1ff81ff8100817e815a817e815a815a81708100810081008100817e810081ff8"}, {"idx": 116, "cp": 128246, "ch": "📶", "name": "antenna bars", "flagged": false, "active": "fffffffffffffff7fff7ffb7ffb7fdb7fdb7edb7edb7edb7edb7ffffffffffff", "v2": "fffffffffffffff7fff7ffb7ffb7fdb7fdb7edb7edb7edb7edb7ffffffffffff", "user": "fffffffffffffff7fff7ffb7ffb7fdb7fdb7edb7edb7edb7edb7ffffffffffff", "noto": "fffffffffffffff7fff7ffb7ffb7fdb7fdb7edb7edb7edb7edb7ffffffffffff"}, {"idx": 117, "cp": 128247, "ch": "📷", "name": "camera", "flagged": false, "active": "00003800ffff804180cd8041ffff821985e985ed85ed85e9fe1f81f1ffff0000", "v2": "00003800ffff804180cd8041ffff821985e985ed85ed85e9fe1f81f1ffff0000", "user": "00003800ffff804180cd8041ffff821985e985ed85ed85e9fe1f81f1ffff0000", "noto": "00003800ffff804180cd8041ffff824985e985fd85fd85e9fe1f81f1ffff0000"}, {"idx": 118, "cp": 128251, "ch": "📻", "name": "radio", "flagged": false, "active": "0000003003c03ffc4002ffff80fdb9ffbdffbdffbc01bccdbd2380cdffff0000", "v2": "0000003003c03ffc4002ffff80fdb9ffbdffbdffbc01bccdbd2380cdffff0000", "user": "0000003003c03ffc4002ffff80fdb9ffbdffbdffbc01bccdbd2380cdffff0000", "noto": "0000003003c03ffc4002ffff80fdb9ffbdffbdffbc01bccdbd2380cdffff0000"}, {"idx": 119, "cp": 128267, "ch": "🔋", "name": "battery", "flagged": false, "active": "07e00a5019981c381bf81818189819d81898181818181818181819d8081007e0", "v2": "07e00a5019981c381bf81818189819d81898181818181818181819d8081007e0", "user": "07e00a5019981c381bf81818189819d81898181818181818181819d8081007e0", "noto": "07e00a5019981c381bf8181818181bd8189818181818181818181bd8081007e0"}, {"idx": 120, "cp": 128268, "ch": "🔌", "name": "electric plug", "flagged": false, "active": "080014000a4045a0a31052702cc819881308260c14040e0603ce007900190006", "v2": "080014000a4045a0a31052702cc819881308260c14040e0603ce007900190006", "user": "080014000a4045a0a31052702cc819881308260c14040e0603ce007900190006", "noto": "080014000a4045a0e330d2706cc839881308260c1c040e0603ce007900190006"}, {"idx": 121, "cp": 128273, "ch": "🔑", "name": "key", "flagged": false, "active": "00f801860302023902290239020104010902127c248049009200a400c800f000", "v2": "00f801860302023902290239020104010902127c248049009200a400c800f000", "user": "00f801860302023902290239020104010902127c248049009200a400c800f000", "noto": "00f801860302023902290239020104010902127c24804b009c00a800c800f000"}, {"idx": 122, "cp": 128274, "ch": "🔒", "name": "locked", "flagged": false, "active": "03c007e00c300c300c300c300c300c303ffc20042184218421842184300c0ff0", "v2": "03c007e00c300c300c300c300c300c303ffc20042184218421842184300c0ff0", "user": "03c007e00c300c300c300c300c300c303ffc20042184218421842184300c0ff0", "noto": "03c007e00c300c300c300db01c3824243ffc20042184218421842184300c0ff0"}, {"idx": 123, "cp": 128275, "ch": "🔓", "name": "unlocked", "flagged": false, "active": "03c007e00c300c300c300c000c000c003ffc20042184218421842184300c0ff0", "v2": "03c007e00c300c300c300c000c000c003ffc20042184218421842184300c0ff0", "user": "03c007e00c300c300c300c000c000c003ffc20042184218421842184300c0ff0", "noto": "03c007e00c300c300c300d801c3824243ffc20042184218421842184300c0ff0"}, {"idx": 124, "cp": 128276, "ch": "🔔", "name": "bell", "flagged": false, "active": "0180024003c007e00810160814081008100820042fc4300647e2fe7ffe7f3ffc", "v2": "0180024003c007e00810160814081008100820042fc4300647e2fe7ffe7f3ffc", "user": "0180024003c007e00810160814081008100820042fc4300647e2fe7ffe7f3ffc", "noto": "0180024003c007e008101608140810081000200427c4380647e2fe7ffe7f3ffc"}, {"idx": 125, "cp": 128293, "ch": "🔥", "name": "fire", "flagged": false, "active": "038001c001e001e003e017e037603e607c7c7c7c7e3e381c381c18180c3007e0", "v2": "038001c001e001e003e017e037603e607c7c7c7c7e3e381c381c18180c3007e0", "user": "038001c001e001e003e017e037603e607c7c7c7c7e3e381c381c18180c3007e0", "noto": "038001c001e001e003e017e037603e607c7c7c7c7e3e381c381c18180c3007e0"}, {"idx": 126, "cp": 128294, "ch": "🔦", "name": "flashlight", "flagged": false, "active": "1e003f007b00f280e480c8c0f0a061501ee8044c0306018300c100610033001e", "v2": "1e003f007b00f280e480c8c0f0a061501ee8044c0306018300c100610033001e", "user": "1e003f007b00f280e480c8c0f0a061501ee8044c0306018300c100610033001e", "noto": "1e003f007b00f280e480c8c0f0a061701ef8046c0306018300c100610033001e"}, {"idx": 127, "cp": 128397, "ch": "🖍", "name": "crayon", "flagged": false, "active": "001c0032006900f5019a030c06080c101820304028802d005200cc00b000e000", "v2": "001c0032006900f5019a030c06080c101820304028802d005200cc00b000e000", "user": "001c0032006900f5019a030c06080c101820304028802d005200cc00b000e000", "noto": "001c0032006900f5019a030c06080c101820304028802d005200cc00b000e000"}, {"idx": 128, "cp": 128506, "ch": "🗺", "name": "world map", "flagged": false, "active": "000000007ffe5e0246127ebe79fe79fa71f24d924c8e480240027ffe00000000", "v2": "000000007ffe5e0246127ebe79fe79fa71f24d924c8e480240027ffe00000000", "user": "0000002071fe5e0246127ebe79fe79f871f04d924c8e88018001ffff03800000", "noto": "0000002071fe5e0246127ebe79fe79f871f04d924c8e88018001ffff03800000"}, {"idx": 129, "cp": 128508, "ch": "🗼", "name": "radio tower", "flagged": false, "active": "018000000180018001800180018007e0034002c0034002c007600ff00e701428", "v2": "018000000180018001800180018007e0034002c0034002c007600ff00e701428", "user": "018000000180018001800180018007e0034002c0034002c007600ff00e701428", "noto": "018000000180018001800180018007e0034003c003c003c007e00ff00e701c38"}, {"idx": 130, "cp": 128512, "ch": "😀", "name": "grinning face", "flagged": false, "active": "07e018182004400240028421842184218001900998194ff246622184181807e0", "v2": "07e018182004400240028421842184218001900998194ff246622184181807e0", "user": "07e018182004400240028421842184218001900998194ff246622184181807e0", "noto": "07e018182004400240028c218c31842180019c3998195ffa46622184181807e0"}, {"idx": 131, "cp": 128514, "ch": "😂", "name": "face with tears of joy", "flagged": false, "active": "000003e00c3010082814300c4e726006a005affdeff727e411880c3003c00000", "v2": "000003e00c3010082814300c4e726006a005affdeff727e411880c3003c00000", "user": "000003e00c3010082814300c4e726006a005affdeff727e411880c3003c00000", "noto": "000003e00c3010082814300c4e726006a005affdeff727e411880c3003c00000"}, {"idx": 132, "cp": 128517, "ch": "😅", "name": "grinning face with sweat", "flagged": false, "active": "07c01c74301e4009400980098c6f80028002bffa9ff24fe447cc30181c7007c0", "v2": "07c01c74301e4009400980098c6f80028002bffa9ff24fe447cc30181c7007c0", "user": "07c01c74301e4009400980098c6f80028002bffa9ff24fe447cc30181c7007c0", "noto": "07c01c74301e4009400980098cef80028002bffa9ff25ff447cc30181c7007c0"}, {"idx": 133, "cp": 128520, "ch": "😈", "name": "smiling devil", "flagged": false, "active": "c3c1cc33b00d8001c001400248128c318661466140024662218410080c3003c0", "v2": "c3c1cc33b00d8001c001400248128c318661466140024662218410080c3003c0", "user": "c3c1cc33b00d8001c001400248128c318661466140024662218410080c3003c0", "noto": "c181cff3b00d8001c001400240028c318661466140024662218410080c3003c0"}, {"idx": 134, "cp": 128521, "ch": "😉", "name": "winking face", "flagged": false, "active": "07e0181820044c02500280018c318c3180018001802147c240022004181807e0", "v2": "07e0181820044c02500280018c318c3180018001802147c240022004181807e0", "user": "07e0181820044c02500280018c318c3180018001802147c240022004181807e0", "noto": "07e0181820044c02580280018c318c7180018001842147e24006200c181807e0"}, {"idx": 135, "cp": 128522, "ch": "😊", "name": "smiling face", "flagged": false, "active": "07e0181820044002400284218a51800188099819800147e24006200c181807e0", "v2": "07e0181820044002400284218a51800188099819800147e24006200c181807e0", "user": "07e0181820044002400284218a51800188099819800147e24006200c181807e0", "noto": "07e0181820044002400284218e51800188099839800147e24006200c181807e0"}, {"idx": 136, "cp": 128525, "ch": "😍", "name": "heart eyes", "flagged": false, "active": "07e0181820044002542abe7dbe7d9c3988118001804143e243c6200c181807e0", "v2": "07e0181820044002542abe7dbe7d9c3988118001804143e243c6200c181807e0", "user": "07e0181820044002542abe7dbe7d9c3988118001804143e243c6200c181807e0", "noto": "07e01818200440025e7abe7dbe7dbc3d8c31800183c143e243c6200c181807e0"}, {"idx": 137, "cp": 128526, "ch": "😎", "name": "smiling face with sunglasses", "flagged": false, "active": "07e01818300c2006fffffffffe7ffe7ffe3fb81dc42147e22006300c1c3807e0", "v2": "07e01818300c2006fffffffffe7ffe7ffe3fb81dc42147e22006300c1c3807e0", "user": "07e01818300c2006fffffffffe7ffe7ffe3fb81dc42147e22006300c1c3807e0", "noto": "07e01818300c2006fffffffffe7ffe7ffe3fb81dc42147e22006300c1c3807e0"}, {"idx": 138, "cp": 128527, "ch": "😏", "name": "smirking face", "flagged": false, "active": "07e01818200440024002b00d80019c398c1980018001402243e6200c181807e0", "v2": "07e01818200440024002b00d80019c398c1980018001402243e6200c181807e0", "user": "07e01818200440024002b00d80019c398c1980018001402243e6200c181807e0", "noto": "07e01818200440024012b00d80019c39841980018001402243e6200c181807e0"}, {"idx": 139, "cp": 128528, "ch": "😐", "name": "neutral face", "flagged": false, "active": "07e0181820044002400280018c318c318001800187e140024006200c181807e0", "v2": "07e0181820044002400280018c318c318001800187e140024006200c181807e0", "user": "07e0181820044002400280018c318c318001800187e140024006200c181807e0", "noto": "07e0181820044002400280018c318c318001800187e140024006200c181807e0"}, {"idx": 140, "cp": 128530, "ch": "😒", "name": "unamused face", "flagged": false, "active": "07e01818200440024002b81d80019c398c198001800143c24006200c181807e0", "v2": "07e01818200440024002b81d80019c398c198001800143c24006200c181807e0", "user": "07e01818200440024002b81d80019c398c198001800143c24006200c181807e0", "noto": "07e01818200440024002b81d80019c398c198001800143c24006200c181807e0"}, {"idx": 141, "cp": 128532, "ch": "😔", "name": "pensive face", "flagged": false, "active": "07e0181820044002481298198001800192498c318001400243c6200c181807e0", "v2": "07e0181820044002481298198001800192498c318001400243c6200c181807e0", "user": "07e0181820044002481298198001800192498c318001400243c6200c181807e0", "noto": "07e01818200440024812b8198001800196498c318001400243c6200c181807e0"}, {"idx": 142, "cp": 128533, "ch": "😕", "name": "confused face", "flagged": false, "active": "07e018182004400240028c318c318001800183c1843148024006200c181807e0", "v2": "07e018182004400240028c318c318001800183c1843148024006200c181807e0", "user": "07e018182004400240028c318c318001800183c1843148024006200c181807e0", "noto": "07e018182004400240028c318c318001800180c187314c024006200c181807e0"}, {"idx": 143, "cp": 128536, "ch": "😘", "name": "face blowing a kiss", "flagged": false, "active": "07e018182004480250028c318c3180018019809980de405f409f2004181807e0", "v2": "07e018182004480250028c318c3180018019809980de405f409f2004181807e0", "user": "07e018182004480250028c318c3180018019809980de405f409f2004181807e0", "noto": "07e018182004480250028c318c7180018009809c80df405f409e2000181807e0"}, {"idx": 144, "cp": 128540, "ch": "😜", "name": "winking tongue", "flagged": false, "active": "07e01818200c4006407298898cb99c8980719009dffa5c3a2c34342c0c3003c0", "v2": "07e01818200c4006407298898cb99c8980719009dffa5c3a2c34342c0c3003c0", "user": "07e01818200c4006407298898cb99c8980719009dffa5c3a2c34342c0c3003c0", "noto": "07e01818200c4006407298898cb99c8980719009dffa5c3a2c34342c0c3003c0"}, {"idx": 145, "cp": 128545, "ch": "😡", "name": "pouting angry face", "flagged": false, "active": "07e018183e04620262029c01800188118c618e61842141824666200c181807e0", "v2": "07e018183e04620262029c01800188118c618e61842141824666200c181807e0", "user": "07e018183e04620262029c01800188118c618e61842141824666200c181807e0", "noto": "07e018183e04620262029c01800188118c618e61842141824666200c181807e0"}, {"idx": 146, "cp": 128546, "ch": "😢", "name": "crying face", "flagged": false, "active": "07e0181820044002581a90098c318c3180018801940157e26206220c14180fe0", "v2": "07e0181820044002581a90098c318c3180018801940157e26206220c14180fe0", "user": "07e0181820044002581a90098c318c3180018801940157e26206220c14180fe0", "noto": "07e0181820044002581a90098c318c3180018801940157e26206220c14180fe0"}, {"idx": 147, "cp": 128557, "ch": "😭", "name": "loudly crying face", "flagged": false, "active": "07e0181820044812700e9c399429942997e99429d7ea57ea342c342c42423ffc", "v2": "07e0181820044812700e9c399429942997e99429d7ea57ea342c342c42423ffc", "user": "07e0181820044812700e9c399429942997e99429d7ea57ea342c342c42423ffc", "noto": "07e0181820044812700e9c399429942997e99429d7ea57ea342c342c22443ffc"}, {"idx": 148, "cp": 128558, "ch": "😮", "name": "open mouth", "flagged": false, "active": "07e018182004400240028c318c3180018001818183c147e243c6200c181807e0", "v2": "07e018182004400240028c318c3180018001818183c147e243c6200c181807e0", "user": "07e018182004400240028c318c3180018001818183c147e243c6200c181807e0", "noto": "07e018182004400240028c318c3180018001818183c147e243c6200c181807e0"}, {"idx": 149, "cp": 128561, "ch": "😱", "name": "screaming in fear", "flagged": false, "active": "07e01818200440024c328c318001b3cdb42db42db42d742e53ca300c181807e0", "v2": "07e01818200440024c328c318001b3cdb42db42db42d742e53ca300c181807e0", "user": "03c007f018183fec2ff45e7a524a524a5e7ab18df18fed9745a342023ffc0810", "noto": "03c007f018183fec2ff45e7a524a524a5e7ab18df18fed9745a342023ffc0810"}, {"idx": 150, "cp": 128563, "ch": "😳", "name": "flushed face", "flagged": false, "active": "07e0181820045c3a40029c39a245aa55a2459c39981940024186200c181807e0", "v2": "07e0181820045c3a40029c39a245aa55a2459c39981940024186200c181807e0", "user": "07e0181820045c3a40029c39a245aa55a2459c39981940024186200c181807e0", "noto": "07e0181820045c3a40029c39a245aa55a2459c39981950124186200c181807e0"}, {"idx": 151, "cp": 128564, "ch": "😴", "name": "sleeping face", "flagged": false, "active": "07ef180120024004400f800080019e7980018001800143c263c6300c181807e0", "v2": "07ef180120024004400f800080019e7980018001800143c263c6300c181807e0", "user": "07ef180120024004400f800080019e7980018001800143c263c6300c181807e0", "noto": "07e31803201e40504082800180019e7980018001800143c263c6300c181807e0"}, {"idx": 152, "cp": 128578, "ch": "🙂", "name": "slightly smiling face", "flagged": false, "active": "07e018182004400240028c318c31800180018001842143c24006200c181807e0", "v2": "07e018182004400240028c318c31800180018001842143c24006200c181807e0", "user": "07e018182004400240028c318c31800180018001842143c24006200c181807e0", "noto": "07e018182004400240028c318c31800180018001842147e24006200c181807e0"}, {"idx": 153, "cp": 128579, "ch": "🙃", "name": "upside-down face", "flagged": false, "active": "07e018182004400243c284218001800180018c318c3140024006200c181807e0", "v2": "07e018182004400243c284218001800180018c318c3140024006200c181807e0", "user": "07e018182004400243c284218001800180018c318c3140024006200c181807e0", "noto": "07e018182004400247e284218001800184218c318c3140024006200c181807e0"}, {"idx": 154, "cp": 128580, "ch": "🙄", "name": "rolling eyes", "flagged": false, "active": "07e018182004400240029e799e7992499e7980018001400243c6200c181807e0", "v2": "07e018182004400240029e799e7992499e7980018001400243c6200c181807e0", "user": "07e018182004400240029e799e7992499e7980018001400243c6200c181807e0", "noto": "07e018182004400240029e799e79b2499e7980018001400243c6200c181807e0"}, {"idx": 155, "cp": 128588, "ch": "🙌", "name": "raising hands", "flagged": false, "active": "0000000004200240381c7c3eec37c423c6618e71924984214c32481248120000", "v2": "0000000004200240381c7c3eec37c423c6618e71924984214c32481248120000", "user": "0000000004200240381c7c3eec37c423c6618e71924984214c32481248120000", "noto": "0000000004200240381c7c3efc3ffc3ff66f8df1924984214c32481248120000"}, {"idx": 156, "cp": 128591, "ch": "🙏", "name": "folded hands", "flagged": false, "active": "2108101003c005a005a00990099011881188218423c44422781e4812781e0000", "v2": "2108101003c005a005a00990099011881188218423c44422781e4812781e0000", "user": "03c003c0024003c0024006200990099009901998799e899107a0026003400420", "noto": "03c003c0024003c00240022004a004a004a01cb8789e899107e0026003400420"}, {"idx": 157, "cp": 128640, "ch": "🚀", "name": "rocket", "flagged": false, "active": "000f003100710191030e02660c647e08ca10f9a018c03fc04e804a8073800300", "v2": "000f003100710191030e02660c647e08ca10f9a018c03fc04e804a8073800300", "user": "000f003100710191030e02660c647e08ca10f9a018c03fc04e804a8073800300", "noto": "000f003100710191030e02e60ce47e08ca10f9a018c03fc04e804a8073800300"}, {"idx": 158, "cp": 128641, "ch": "🚁", "name": "helicopter", "flagged": false, "active": "0000020007f8fe00060306050ffd35027f3e406640c03f00090079c03fe00000", "v2": "0000020007f8fe00060306050ffd35027f3e406640c03f00090079c03fe00000", "user": "0000020007f8fe00060306050ffd35027f3e406640c03f00090079c03fe00000", "noto": "0000020007f8ffe0078306450ffc35027f3e406640c03f00090079c03fc00000"}, {"idx": 159, "cp": 128642, "ch": "🚂", "name": "locomotive", "flagged": false, "active": "660008001c7e0822082a3fea2022603e40018001ffff599aa665199800000000", "v2": "660008001c7e0822082a3fea2022603e40018001ffff599aa665199800000000", "user": "0fc0142014203fc01c3f0821082d18251f6d3d6d1d611fff30ff5fff6fffeb66", "noto": "0fc0142014203fc01c3f0821082d18251f6d3d6d1d611fff30ff5fff6fffeb66"}, {"idx": 160, "cp": 128652, "ch": "🚌", "name": "bus", "flagged": false, "active": "0000000003e03bfe7fff4a218a218a21fbff8a01fa19ffff4824301800000000", "v2": "0000000003e03bfe7fff4a218a218a21fbff8a01fa19ffff4824301800000000", "user": "0000000003e03bfe7fff4a218a218a21fbff8a01fa19ffff4824301800000000", "noto": "0000000003e03bfe7fff4a21ca21ca21fbffca01ca09ffff7814300800000000"}, {"idx": 161, "cp": 128657, "ch": "🚑", "name": "ambulance", "flagged": false, "active": "0000038007fe0eff0b0115a918b92fa960019fff9ffff80fffff280a380e0000", "v2": "0000038007fe0eff0b0115a918b92fa960019fff9ffff80fffff280a380e0000", "user": "0000038007fe0eff0b0115a918b92fa960019fff9ffff80fffff280a380e0000", "noto": "0000038007fe0eff0b0115bd18992fbd60011fff7ffff80fffff280a380e0000"}, {"idx": 162, "cp": 128663, "ch": "🚗", "name": "car", "flagged": false, "active": "0000000001e0033807f41e4e77fbe0018001d80dbc1767f3381c180800000000", "v2": "0000000001e0033807f41e4e77fbe0018001d80dbc1767f3381c180800000000", "user": "0000000001e0033807f41e4e77fbe0018001d80dbc1767f3381c180800000000", "noto": "0000000001e0033807f41e4e77fbe0038003d80dbc1767f3381c180800000000"}, {"idx": 163, "cp": 128680, "ch": "🚨", "name": "rotating light", "flagged": false, "active": "01002008139004400920892208201390139010101ff020083ff87ffc00000000", "v2": "01002008139004400920892208201390139010101ff020083ff87ffc00000000", "user": "0ff01ff81ff81bd83c3c300c3c1c381c362c3dbc3dbc7ffe5ff98001c0031ffc", "noto": "0ff01ff81ff81bd83c3c300c3c1c381c362c3dbc3dbc7ffe5ff98001c0031ffc"}, {"idx": 164, "cp": 128681, "ch": "🚩", "name": "triangular flag", "flagged": false, "active": "fc00831f80e48008c010402040c047805c006000400060006000200020002000", "v2": "fc00831f80e48008c010402040c047805c006000400060006000200020002000", "user": "fc00831f80e48008c010402040c047805c006000400060006000200020002000", "noto": "fc00831f80e48008c010402040c047805c006000400060006000200020002000"}, {"idx": 165, "cp": 128690, "ch": "🚲", "name": "bicycle", "flagged": false, "active": "000000003e0026702e700ba00ff07ebecff3bffdbd2dcda37c3e381c00000000", "v2": "000000003e0026702e700ba00ff07ebecff3bffdbd2dcda37c3e381c00000000", "user": "000000003e0026702e700ba00ff07ebecff3bffdbd2dcda37c3e381c00000000", "noto": "000000003e0026702e700ba00ff07ebedffbbffdbdfdcda37d3e381c00000000"}, {"idx": 166, "cp": 128736, "ch": "🛠", "name": "hammer and wrench", "flagged": false, "active": "038e06b60b2812291327e7639e9ed320e26004d008c8112422325412280e3004", "v2": "038e06b60b2812291327e7639e9ed320e26004d008c8112422325412280e3004", "user": "038e06b60b2812291327e7639e9ed320e26004d008c8112422325412280e3004", "noto": "038c06b60b2812091327e7639e9ed320626004d008c8112422325412280e3004"}, {"idx": 167, "cp": 128752, "ch": "🛰", "name": "satellite", "flagged": false, "active": "000000000000e0809ff09e90931071781587198169e10d390207000000000000", "v2": "000000000000e0809ff09e90931071781587198169e10d390207000000000000", "user": "000000000000e0809ff09e90931071781587198169e10d390207000000000000", "noto": "000000008000e0809ff89e98b310717815c719c369e70d3f0207000100000000"}, {"idx": 168, "cp": 128760, "ch": "🛸", "name": "flying saucer", "flagged": false, "active": "0000000001e003100268ffc8c1f8b0784e046982317b1827070600f800000000", "v2": "0000000001e003100268ffc8c1f8b0784e046982317b1827070600f800000000", "user": "0000000001e003100268ffc8c1f8b0784e046982317b1827070600f800000000", "noto": "0000000001e003100268ffc8c1f8b0784e046b82317b1827070600f800000000"}, {"idx": 169, "cp": 129299, "ch": "🤓", "name": "nerd face", "flagged": false, "active": "07e0181820044e72518ad5ab91898e71800180018ff145a243c22004181807e0", "v2": "07e0181820044e72518ad5ab91898e71800180018ff145a243c22004181807e0", "user": "07e01818300c7c3ec3c38993d99bca53be7d9ff99c794ff26666300c181807e0", "noto": "07e01818300c7c3ec3c38993d99bca53be7d9ff99c794ff26666300c181807e0"}, {"idx": 170, "cp": 129300, "ch": "🤔", "name": "thinking face", "flagged": false, "active": "07e0181820384e04400286318631800183e1e00190028fc290244fc828701fc0", "v2": "07e0181820384e04400286318631800183e1e00190028fc290244fc828701fc0", "user": "07e01918347466024472c021800187c18041c701b90186028406840c46307fc0", "noto": "07e01918347466024472c021800187c18041c701b90186028406840c46307fc0"}, {"idx": 171, "cp": 129302, "ch": "🤖", "name": "robot", "flagged": false, "active": "0180018001003ffc20046666a665a005600627e4255427e420043ffc00000000", "v2": "0180018001003ffc20046666a665a005600627e4255427e420043ffc00000000", "user": "01800240024001803ffc4002c423ca53d243cf73c183c7e3ce33c7e340023ffc", "noto": "01800240024001803ffc4002c423ca53d243cf73c183c7e3ce33c7e340023ffc"}, {"idx": 172, "cp": 129303, "ch": "🤗", "name": "hugging face", "flagged": false, "active": "07e01818200440024c3292498001842183c1e007a815b81d8811700e1c3807e0", "v2": "07e01818200440024c3292498001842183c1e007a815b81d8811700e1c3807e0", "user": "000007e00818100c20644e02401240324fc2781fa42de423c203c4233ffc0000", "noto": "000007e00818100c20644e02401240324fc2781fa42de423c203c4233ffc0000"}, {"idx": 173, "cp": 129305, "ch": "🤙", "name": "call me hand", "flagged": false, "active": "0300028002800280048019f0f008803c80048004803c8004f0380c0c03c2003e", "v2": "0300028002800280048019f0f008803c80048004803c8004f0380c0c03c2003e", "user": "0300028002800280048019f0f008803c80048004803c8004f0380c0c03c2003e", "noto": "0300028002800280048019f0f008803c800c8024803c8004f0380c0c03c3003f"}, {"idx": 174, "cp": 129309, "ch": "🤝", "name": "handshake", "flagged": false, "active": "000000000000e0079e7983c184218811c993324c15a80a5007e0000000000000", "v2": "000000000000e0079e7983c184218811c993324c15a80a5007e0000000000000", "user": "000000004003bffd86018cc187218011400a3c2436541bf80ff000c000000000", "noto": "000000004003bffd86018cc187218011400a3c2436541bf80ff000c000000000"}, {"idx": 175, "cp": 129310, "ch": "🤞", "name": "crossed fingers", "flagged": false, "active": "00f80128012800a8009007901d90249024f832081e0c11e4102c1008081007e0", "v2": "00f80128012800a8009007901d90249024f832081e0c11e4102c1008081007e0", "user": "00f80128012800a8009007901d90249024f832081e0c11e4102c1008081007e0", "noto": "00f80128012800a8009007901dd025d025f836081e0c11e4106c1008081007e0"}, {"idx": 176, "cp": 129311, "ch": "🤟", "name": "love-you gesture", "flagged": false, "active": "00e000900090709050905f905290529e52a25ec2410c41104210202030400f80", "v2": "00e000900090709050905f905290529e52a25ec2410c41104210202030400f80", "user": "00e000900090709050905f905290529e52a25ec2410c41104210202030400f80", "noto": "00e000902090f0909090df905290529e52e35ec3410c41104210202030400f80"}, {"idx": 177, "cp": 129314, "ch": "🤢", "name": "nauseated face", "flagged": false, "active": "07e0181820044c32500a8c318c318001900993c99429481240022004181807e0", "v2": "07e0181820044c32500a8c318c318001900993c99429481240022004181807e0", "user": "07e018182004400240228419980184218c318001800147e24246224c181807e0", "noto": "07e018182004400240228419980184218c318001800147e24246224c181807e0"}, {"idx": 178, "cp": 129318, "ch": "🤦", "name": "facepalm", "flagged": false, "active": "07e0181820044e02578295d9955990419041888188f15f02520226043c183fe0", "v2": "07e0181820044e02578295d9955990419041888188f15f02520226043c183fe0", "user": "000007800c601010278864c84ca484068622863181198181c0c170621fdc0000", "noto": "000007800c601010278864c84ca484068622863181198181c0c170621fdc0000"}, {"idx": 179, "cp": 129323, "ch": "🤫", "name": "shushing face", "flagged": false, "active": "07e01818300460064002cc318c31818182818281428242f224141c380e7003e0", "v2": "07e01818300460064002cc318c31818182818281428242f224141c380e7003e0", "user": "07e01818300460064002cc318db1818183c182e142a242f224741c380e7003e0", "noto": "07e01818300460064002cc318db1818183c182e142a242f224741c380e7003e0"}, {"idx": 180, "cp": 129327, "ch": "🤯", "name": "exploding head", "flagged": false, "active": "3dbc43c29009800173ce0c30324c40028c318c318001418242422184181807e0", "v2": "3dbc43c29009800173ce0c30324c40028c318c318001418242422184181807e0", "user": "03844c76d008100b302f28645c5b47f313c8efbfaa295c7a4186238c199807e0", "noto": "03844c76d008100b302f28645c5b47f313c8efbfaa295c7a4186238c199807e0"}, {"idx": 181, "cp": 129335, "ch": "🤷", "name": "shrug", "flagged": false, "active": "0000000003c004200810d00bb24d500b49926816601640024ff2381c00000000", "v2": "0000000003c004200810d00bb24d500b49926816601640024ff2381c00000000", "user": "0000000003c004200810d00bb24d500b49926816601640024ff2381c00000000", "noto": "0000000003c004200810d00bb24d500b49926816601640024ff2381c00000000"}, {"idx": 182, "cp": 129361, "ch": "🥑", "name": "avocado", "flagged": false, "active": "003e00c303010c033003400347868b868f8c8f8cc70cc01c60387ff03fe00fc0", "v2": "003e00c303010c033003400347868b868f8c8f8cc70cc01c60387ff03fe00fc0", "user": "003e00c303010c033003410347868b868f8c8f8cc70cc01c60387ff03fe00fc0", "noto": "003e00c303010c033003410347868b868f8c8f8cc70cc01c60387ff03fe00fc0"}, {"idx": 183, "cp": 129365, "ch": "🥕", "name": "carrot", "flagged": false, "active": "0000001c006200420041006501d2027c0420094010802b0064009800e0000000", "v2": "0000001c006200420041006501d2027c0420094010802b0064009800e0000000", "user": "0000001c006200420041006503d2067c0d200c4010802b0064009800e0000000", "noto": "0000001c006200420041006503d2067c0d200c4010802b0064009800e0000000"}, {"idx": 184, "cp": 129395, "ch": "🥳", "name": "partying face", "flagged": false, "active": "00030007001e07fa0846103e20042e7640064002609a20fa20841008081007e0", "v2": "00030007001e07fa0846103e20042e7640064002609a20fa20841008081007e0", "user": "00030047309e07fa0a42123c201c2e764006400b708720fea8841008281407e0", "noto": "00030047309e07fa0a42123c201c2e764006400b708720fea8841008281407e0"}, {"idx": 185, "cp": 129397, "ch": "🥵", "name": "hot face", "flagged": false, "active": "07e01818200a4c3544228c31800180018ff190099c3945a245a223c4181807e0", "v2": "07e01818200a4c3544228c31800180018ff190099c3945a245a223c4181807e0", "user": "03c00ff0101e200e2c394009466944666002900297e29c34f42c0c3007e00180", "noto": "03c00ff0101e200e2c394009466944666002900297e29c34f42c0c3007e00180"}, {"idx": 186, "cp": 129398, "ch": "🥶", "name": "cold face", "flagged": false, "active": "07e01818342c500a4c328c3180019ff995559ff9800148124c322a541a5807e0", "v2": "07e01818342c500a4c328c3180019ff995559ff9800148124c322a541a5807e0", "user": "07000fe0101023ce3c1b201bf62ed662f0026ff23ff82ff4300828103fe00000", "noto": "07000fe0101023ce3c1b201bf62ed662f0026ff23ff82ff4300828103fe00000"}, {"idx": 187, "cp": 129402, "ch": "🥺", "name": "pleading face", "flagged": false, "active": "07e0181820044002581a80019e7996599e799e798c31400243c6200c181807e0", "v2": "07e0181820044002581a80019e7996599e799e798c31400243c6200c181807e0", "user": "07e0181820044002581a80019e7996599e799e798c31400243c6200c181807e0", "noto": "07e0181820044002581a80019e7996599e799e798c31400243c6200c181807e0"}, {"idx": 188, "cp": 129406, "ch": "🥾", "name": "hiking boot", "flagged": false, "active": "00003f0021002180214020c020a0206020382006200120013fff36db00000000", "v2": "00003f0021002180214020c020a0206020382006200120013fff36db00000000", "user": "38007e00fd80c080a7806780438045c083e080dcc002f8011e13039e03f80040", "noto": "38007e00fd80c080a7806780438045c083e080dcc002f8011e13039e03f80040"}, {"idx": 189, "cp": 129408, "ch": "🦀", "name": "crab", "flagged": false, "active": "60069009a0059249624627e418182424200460069ff948129009200400000000", "v2": "60069009a0059249624627e418182424200460069ff948129009200400000000", "user": "02600e7013c8118c22443c3c3bdc0bd47ffe500a9009700e580a2c3423e42004", "noto": "02600e7013c8118c22443c3c3bdc0bd47ffe500a9009700e580a2c3423e42004"}, {"idx": 190, "cp": 129413, "ch": "🦅", "name": "eagle", "flagged": false, "active": "30004800483f44c145067f026704521862107a304c6008400a703ef00be00100", "v2": "30004800483f44c145067f026704521862107a304c6008400a703ef00be00100", "user": "30006800783ffcc1fd06ff026f045218321032300c6008400a703ef00be00100", "noto": "30006800783ffcc1fd06ff026f045218321032300c6008400a703ef00be00100"}, {"idx": 191, "cp": 129414, "ch": "🦆", "name": "duck", "flagged": false, "active": "0f0008807280788004800f0e19fa13fb13f311f210040c1803e0024006c00000", "v2": "0f0008807280788004800f0e19fa13fb13f311f210040c1803e0024006c00000", "user": "0f0008807280788004800f0e19fa13fb13f311f210040c1803e0024006c00000", "noto": "0f000880f080788004800f0e19fa13fb13f311f210040c1803e0034006c000c0"}, {"idx": 192, "cp": 129416, "ch": "🦈", "name": "shark", "flagged": false, "active": "001800381ff03ffcf1fee53ff01b1c0903f300531ffe3ff00180010001000000", "v2": "001800381ff03ffcf1fee53ff01b1c0903f300531ffe3ff00180010001000000", "user": "001800381ff03ffcf1fee53ff01b1c0903f300531ffe3ff00180010001000000", "noto": "001800381ff03ffcf9fee53fd81b180903f300531ffe3ff00180010001000000"}, {"idx": 193, "cp": 129417, "ch": "🦉", "name": "owl", "flagged": false, "active": "300c3bdc24244c32524a55aa524a4e7243c2518a542a266420041ff80a500000", "v2": "300c3bdc24244c32524a55aa524a4e7243c2518a542a266420041ff80a500000", "user": "18181ff81bd817f81ff42db417e83cbc33cc342c300c136808180c300ff00ff0", "noto": "18181ff81bd817f81ff42db417e83cbc33cc342c300c136808180c300ff00ff0"}, {"idx": 194, "cp": 129418, "ch": "🦊", "name": "fox", "flagged": false, "active": "6006700e581a4ff2400240028c318c3180014002200411880bd007e003c00180", "v2": "6006700e581a4ff2400240028c318c3180014002200411880bd007e003c00180", "user": "18081c183c3c3a5c2db420042004200426644422fc3f8bd1f99b3bdc06600180", "noto": "18081c183c3c3a5c2db420042004200426644422fc3f8bd1f99b3bdc06600180"}, {"idx": 195, "cp": 129419, "ch": "🦋", "name": "butterfly", "flagged": false, "active": "002000600e43028f0193f9a3c7c361c660c630cc1cc4084608460cfc07800300", "v2": "002000600e43028f0193f9a3c7c361c660c630cc1cc4084608460cfc07800300", "user": "002000600e43028f0193f9a3c7c361c660c630cc1cc4084608460cfc07800300", "noto": "002000600e03028f0193f9a3c7c361c660c630cc1cc4084608460cfc07800300"}, {"idx": 196, "cp": 129472, "ch": "🧀", "name": "cheese", "flagged": false, "active": "0000007000cc032202011c3f21f95e01e08181cd8081900780788f80f0000000", "v2": "0000007000cc032202011c3f21f95e01e08181cd8081900780788f80f0000000", "user": "0000007000cc032202011c3f21f95e01e08181cd8081900780788f80f0000000", "noto": "0000007000cc032202011c3f21f95e01d08181cd81c1900780788f80f0000000"}, {"idx": 197, "cp": 129517, "ch": "🧭", "name": "compass", "flagged": false, "active": "03c0024007e0191820044032407290e981418289450246022004191807e00000", "v2": "03c0024007e0191820044032407290e981418289450246022004191807e00000", "user": "01060fed3d7d7016711ccd66c6c6cde6dff6c7c6cde64104711c39381ff007c0", "noto": "01060fed3d7d7016711ccd66c6c6cde6dff6c7c6cde64104711c39381ff007c0"}, {"idx": 198, "cp": 129760, "ch": "🫠", "name": "melting face", "flagged": false, "active": "07e01818200440024c328c318001842183c1800140024632394e294a10840000", "v2": "07e01818200440024c328c318001842183c1800140024632394e294a10840000", "user": "07e0181830082604464640624002440243e240024006583c58ec26ec02e00300", "noto": "07e0181830082604464640624002440243e240024006583c58ec26ec02e00300"}, {"idx": 199, "cp": 129761, "ch": "🫡", "name": "saluting face", "flagged": false, "active": "07c038704fc883848e02b802e631463140014001400147e220023004181807e0", "v2": "07c038704fc883848e02b802e631463140014001400147e220023004181807e0", "user": "07c03b704fc883848b0293024e31763140014001400147e220023004181807e0", "noto": "07c03b704fc883848b0293024e31763140014001400147e220023004181807e0"}];
+const STORAGE_KEY = "bliphop_emoji_16x16_studio_v1";
+
+const FACE_CIRCLE = [
+  ".....######.....",
+  "...##......##...",
+  "..#..........#..",
+  ".#............#.",
+  ".#............#.",
+  "#..............#",
+  "#..............#",
+  "#..............#",
+  "#..............#",
+  "#..............#",
+  "#..............#",
+  ".#............#.",
+  ".#............#.",
+  "..#..........#..",
+  "...##......##...",
+  ".....######....."
+];
+
+function hexToGrid(hex) {
+  const g = Array.from({length: 16}, () => new Uint8Array(16));
+  for (let i = 0; i < 32; i++) {
+    const b = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    for (let bit = 0; bit < 8; bit++) {
+      const idx = i * 8 + bit;
+      g[idx >> 4][idx & 15] = (b >> (7 - bit)) & 1;
+    }
+  }
+  return g;
+}
+
+function gridToHex(g) {
+  let out = "";
+  for (let i = 0; i < 32; i++) {
+    let b = 0;
+    for (let bit = 0; bit < 8; bit++) {
+      const idx = i * 8 + bit;
+      if (g[idx >> 4][idx & 15]) b |= (0x80 >> bit);
+    }
+    out += b.toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+function cloneGrid(g) { return g.map(r => new Uint8Array(r)); }
+
+// Working state
+const state = GLYPHS.map(item => ({
+  ...item,
+  grid: hexToGrid(item.active),
+  v2Grid: hexToGrid(item.v2),
+  userGrid: hexToGrid(item.user),
+  notoGrid: hexToGrid(item.noto),
+  undo: [],
+  redo: [],
+  edited: false,
+}));
+
+// Restore autosave if present
+try {
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+  if (saved && Array.isArray(saved.items) && saved.items.length === state.length) {
+    saved.items.forEach((s, i) => {
+      if (s.hex && s.hex.length === 64) state[i].grid = hexToGrid(s.hex);
+      if (typeof s.flagged === "boolean") state[i].flagged = s.flagged;
+      if (typeof s.edited === "boolean") state[i].edited = s.edited;
+    });
+  }
+} catch {}
+
+let currentIdx = state.findIndex(s => s.flagged);
+if (currentIdx < 0) currentIdx = 0;
+let filterMode = "flagged"; // Start focused on the 14 flagged ones!
+let symX = false;
+let showCircleGuide = false;
+let paintVal = null;
+
+function saveLocal() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      items: state.map(s => ({ hex: gridToHex(s.grid), flagged: s.flagged, edited: s.edited }))
+    }));
+  } catch {}
+}
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove("show"), 2000);
+}
+
+function drawGridToCanvas(canvas, grid, fg = "#111", bg = "#fff") {
+  const ctx = canvas.getContext("2d");
+  const scale = Math.floor(canvas.width / 16);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = fg;
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      if (grid[y][x]) ctx.fillRect(x * scale, y * scale, scale, scale);
+    }
+  }
+}
+
+function renderEditor() {
+  const s = state[currentIdx];
+  const cv = document.getElementById("editorCanvas");
+  const ctx = cv.getContext("2d");
+  const cell = 26; // 16 * 26 = 416
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, cv.width, cv.height);
+
+  // Optional 16x16 face circle guide
+  if (showCircleGuide) {
+    ctx.fillStyle = "rgba(95, 168, 255, 0.25)";
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        if (FACE_CIRCLE[y][x] === "#") ctx.fillRect(x * cell, y * cell, cell, cell);
+      }
+    }
+  }
+
+  // Ink pixels
+  ctx.fillStyle = "#111111";
+  let ink = 0;
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      if (s.grid[y][x]) {
+        ctx.fillRect(x * cell, y * cell, cell, cell);
+        ink++;
+      }
+    }
+  }
+
+  // Pixel grid lines
+  ctx.strokeStyle = "rgba(120, 135, 160, 0.28)";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 16; i++) {
+    const p = i * cell + 0.5;
+    ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, cv.height); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(cv.width, p); ctx.stroke();
+  }
+  // Center crosshairs
+  ctx.strokeStyle = symX ? "rgba(95, 168, 255, 0.85)" : "rgba(95, 168, 255, 0.35)";
+  ctx.lineWidth = symX ? 2 : 1;
+  ctx.beginPath(); ctx.moveTo(8 * cell, 0); ctx.lineTo(8 * cell, cv.height); ctx.stroke();
+  ctx.strokeStyle = "rgba(95, 168, 255, 0.25)";
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, 8 * cell); ctx.lineTo(cv.width, 8 * cell); ctx.stroke();
+
+  // Header & previews
+  document.getElementById("bigEmoji").textContent = s.ch;
+  document.getElementById("glyphName").textContent = `#${s.idx} — ${s.name}`;
+  document.getElementById("glyphSub").textContent = `U+${s.cp.toString(16).toUpperCase().padStart(4, "0")} · Tile (${s.idx % 18}, ${Math.floor(s.idx / 18)})`;
+  document.getElementById("inkStats").textContent = `Ink: ${ink}/256 px (${Math.round(ink * 100 / 256)}%)`;
+
+  const flagBtn = document.getElementById("btnToggleFlag");
+  flagBtn.textContent = s.flagged ? "Flagged: Needs Work" : "Unflagged: Good";
+  flagBtn.className = s.flagged ? "flag-on" : "";
+
+  drawGridToCanvas(document.getElementById("prev1x"), s.grid, "#111", "#fff");
+  drawGridToCanvas(document.getElementById("prev2x"), s.grid, "#111", "#fff");
+  drawGridToCanvas(document.getElementById("prevInv"), s.grid, "#f4f6ee", "#141414");
+  drawGridToCanvas(document.getElementById("einkShort"), s.grid, "#111", "#eef0e8");
+  drawGridToCanvas(document.getElementById("einkInline"), s.grid, "#111", "#eef0e8");
+  drawGridToCanvas(document.getElementById("einkNotif"), s.grid, "#f4f6ee", "#141414");
+  drawGridToCanvas(document.getElementById("baseV2"), s.v2Grid, "#111", "#fff");
+  drawGridToCanvas(document.getElementById("baseUser"), s.userGrid, "#111", "#fff");
+  drawGridToCanvas(document.getElementById("baseNoto"), s.notoGrid, "#111", "#fff");
+
+  // Update thumbnail in sidebar if visible
+  const thumb = document.querySelector(`.glyph-card[data-idx="${currentIdx}"] canvas`);
+  if (thumb) drawGridToCanvas(thumb, s.grid, "#111", "#fff");
+  updateStats();
+}
+
+function updateStats() {
+  const flaggedCount = state.filter(s => s.flagged).length;
+  const editedCount = state.filter(s => s.edited).length;
+  document.getElementById("fltFlag").textContent = `Flagged (${flaggedCount})`;
+  document.getElementById("fltEdited").textContent = `Edited (${editedCount})`;
+  document.getElementById("statsLabel").textContent = `214 glyphs · ${flaggedCount} flagged · ${editedCount} touched up`;
+}
+
+function getFilteredIndices() {
+  const q = document.getElementById("searchBox").value.trim().toLowerCase();
+  const out = [];
+  for (let i = 0; i < state.length; i++) {
+    const s = state[i];
+    if (filterMode === "flagged" && !s.flagged) continue;
+    if (filterMode === "edited" && !s.edited) continue;
+    if (q) {
+      const hex = s.cp.toString(16).toLowerCase();
+      if (!s.name.toLowerCase().includes(q) && !hex.includes(q) && !String(s.idx).includes(q) && !s.ch.includes(q)) continue;
+    }
+    out.push(i);
+  }
+  return out;
+}
+
+function renderList() {
+  const list = document.getElementById("glyphList");
+  list.innerHTML = "";
+  const indices = getFilteredIndices();
+  for (const idx of indices) {
+    const s = state[idx];
+    const card = document.createElement("div");
+    card.className = "glyph-card" + (idx === currentIdx ? " selected" : "") + (s.flagged ? " flagged" : "") + (s.edited ? " edited" : "");
+    card.dataset.idx = idx;
+    const cv = document.createElement("canvas");
+    cv.width = 48; cv.height = 48;
+    cv.style.width = "48px"; cv.style.height = "48px";
+    drawGridToCanvas(cv, s.grid, "#111", "#fff");
+    const lbl = document.createElement("div");
+    lbl.className = "idx";
+    lbl.textContent = `${s.ch} ${s.idx}`;
+    card.title = `#${s.idx} ${s.name} (U+${s.cp.toString(16).toUpperCase()})`;
+    card.appendChild(cv);
+    card.appendChild(lbl);
+    card.onclick = () => selectGlyph(idx);
+    list.appendChild(card);
+  }
+  updateStats();
+}
+
+function selectGlyph(idx) {
+  currentIdx = Math.max(0, Math.min(state.length - 1, idx));
+  document.querySelectorAll(".glyph-card.selected").forEach(el => el.classList.remove("selected"));
+  const card = document.querySelector(`.glyph-card[data-idx="${currentIdx}"]`);
+  if (card) {
+    card.classList.add("selected");
+    card.scrollIntoView({block: "nearest"});
+  }
+  renderEditor();
+}
+
+function pushUndo() {
+  const s = state[currentIdx];
+  s.undo.push(cloneGrid(s.grid));
+  if (s.undo.length > 50) s.undo.shift();
+  s.redo.length = 0;
+  s.edited = true;
+}
+
+function applyPixel(x, y, val) {
+  if (x < 0 || x >= 16 || y < 0 || y >= 16) return;
+  const s = state[currentIdx];
+  s.grid[y][x] = val;
+  if (symX) s.grid[y][15 - x] = val;
+  s.edited = true;
+  renderEditor();
+  saveLocal();
+}
+
+// Canvas mouse events
+const edCv = document.getElementById("editorCanvas");
+edCv.addEventListener("contextmenu", e => e.preventDefault());
+function eventCell(e) {
+  const rect = edCv.getBoundingClientRect();
+  return [
+    Math.floor((e.clientX - rect.left) * 16 / rect.width),
+    Math.floor((e.clientY - rect.top) * 16 / rect.height)
+  ];
+}
+edCv.addEventListener("mousedown", e => {
+  e.preventDefault();
+  pushUndo();
+  paintVal = (e.button === 2) ? 0 : 1;
+  const [x, y] = eventCell(e);
+  applyPixel(x, y, paintVal);
+  const card = document.querySelector(`.glyph-card[data-idx="${currentIdx}"]`);
+  if (card) card.classList.add("edited");
+});
+window.addEventListener("mousemove", e => {
+  if (paintVal === null) return;
+  const [x, y] = eventCell(e);
+  applyPixel(x, y, paintVal);
+});
+window.addEventListener("mouseup", () => { paintVal = null; });
+
+// Tools
+document.getElementById("btnSymX").onclick = () => {
+  symX = !symX;
+  document.getElementById("btnSymX").classList.toggle("active", symX);
+  renderEditor();
+};
+document.getElementById("btnCircleGuide").onclick = () => {
+  showCircleGuide = !showCircleGuide;
+  document.getElementById("btnCircleGuide").classList.toggle("active", showCircleGuide);
+  renderEditor();
+};
+document.getElementById("btnStampCircle").onclick = () => {
+  pushUndo();
+  const s = state[currentIdx];
+  for (let y = 0; y < 16; y++)
+    for (let x = 0; x < 16; x++)
+      if (FACE_CIRCLE[y][x] === "#") s.grid[y][x] = 1;
+  renderEditor(); saveLocal();
+};
+function nudge(dx, dy) {
+  pushUndo();
+  const s = state[currentIdx];
+  const ng = Array.from({length: 16}, () => new Uint8Array(16));
+  for (let y = 0; y < 16; y++)
+    for (let x = 0; x < 16; x++) {
+      const nx = x + dx, ny = y + dy;
+      if (nx >= 0 && nx < 16 && ny >= 0 && ny < 16) ng[ny][nx] = s.grid[y][x];
+    }
+  s.grid = ng;
+  renderEditor(); saveLocal();
+}
+document.getElementById("btnNudgeL").onclick = () => nudge(-1, 0);
+document.getElementById("btnNudgeR").onclick = () => nudge(1, 0);
+document.getElementById("btnNudgeU").onclick = () => nudge(0, -1);
+document.getElementById("btnNudgeD").onclick = () => nudge(0, 1);
+
+document.getElementById("btnFlipX").onclick = () => {
+  pushUndo();
+  const s = state[currentIdx];
+  s.grid = s.grid.map(r => Uint8Array.from([...r].reverse()));
+  renderEditor(); saveLocal();
+};
+document.getElementById("btnClear").onclick = () => {
+  pushUndo();
+  state[currentIdx].grid = Array.from({length: 16}, () => new Uint8Array(16));
+  renderEditor(); saveLocal();
+};
+document.getElementById("btnUndo").onclick = () => {
+  const s = state[currentIdx];
+  if (!s.undo.length) return;
+  s.redo.push(cloneGrid(s.grid));
+  s.grid = s.undo.pop();
+  renderEditor(); saveLocal();
+};
+document.getElementById("btnRedo").onclick = () => {
+  const s = state[currentIdx];
+  if (!s.redo.length) return;
+  s.undo.push(cloneGrid(s.grid));
+  s.grid = s.redo.pop();
+  renderEditor(); saveLocal();
+};
+document.getElementById("btnToggleFlag").onclick = () => {
+  const s = state[currentIdx];
+  s.flagged = !s.flagged;
+  renderList(); renderEditor(); saveLocal();
+};
+
+// Baselines
+document.getElementById("btnBaseV2").onclick = () => {
+  pushUndo(); state[currentIdx].grid = cloneGrid(state[currentIdx].v2Grid); renderEditor(); saveLocal();
+  toast("Loaded v2 rework");
+};
+document.getElementById("btnBaseUser").onclick = () => {
+  pushUndo(); state[currentIdx].grid = cloneGrid(state[currentIdx].userGrid); renderEditor(); saveLocal();
+  toast("Loaded Sprite-0001");
+};
+document.getElementById("btnBaseNoto").onclick = () => {
+  pushUndo(); state[currentIdx].grid = cloneGrid(state[currentIdx].notoGrid); renderEditor(); saveLocal();
+  toast("Loaded raw Noto 400");
+};
+
+// Navigation & Filters
+function setFilter(mode) {
+  filterMode = mode;
+  document.getElementById("fltAll").classList.toggle("active", mode === "all");
+  document.getElementById("fltFlag").classList.toggle("active", mode === "flagged");
+  document.getElementById("fltEdited").classList.toggle("active", mode === "edited");
+  renderList();
+}
+document.getElementById("fltAll").onclick = () => setFilter("all");
+document.getElementById("fltFlag").onclick = () => setFilter("all");
+document.getElementById("fltEdited").onclick = () => setFilter("edited");
+document.getElementById("searchBox").oninput = () => renderList();
+
+function stepInList(dir) {
+  const list = getFilteredIndices();
+  if (!list.length) return;
+  const pos = list.indexOf(currentIdx);
+  const nextPos = pos < 0 ? 0 : (pos + dir + list.length) % list.length;
+  selectGlyph(list[nextPos]);
+}
+document.getElementById("btnPrev").onclick = () => stepInList(-1);
+document.getElementById("btnNext").onclick = () => stepInList(1);
+document.getElementById("btnNextFlag").onclick = () => {
+  for (let step = 1; step <= state.length; step++) {
+    const i = (currentIdx + step) % state.length;
+    if (state[i].flagged) { selectGlyph(i); return; }
+  }
+  toast("No flagged sprites left!");
+};
+
+// Keyboard shortcuts
+window.addEventListener("keydown", e => {
+  if (document.activeElement && document.activeElement.tagName === "INPUT") return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); document.getElementById("btnUndo").click(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") { e.preventDefault(); document.getElementById("btnRedo").click(); }
+  else if (e.key.toLowerCase() === "m") document.getElementById("btnSymX").click();
+  else if (e.key.toLowerCase() === "g") document.getElementById("btnCircleGuide").click();
+  else if (e.key === "[") stepInList(-1);
+  else if (e.key === "]") stepInList(1);
+  else if (e.key === "ArrowLeft") { e.preventDefault(); nudge(-1, 0); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); nudge(1, 0); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); nudge(0, -1); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); nudge(0, 1); }
+});
+
+// Export 1x 288x192 PNG (18x12 exact 16x16 tiles)
+document.getElementById("btnDownload1x").onclick = () => {
+  const cols = 20, rows = 10;
+  const cv = document.createElement("canvas");
+  cv.width = cols * 16; cv.height = rows * 16;
+  const ctx = cv.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = "#000000";
+  for (let idx = 0; idx < state.length; idx++) {
+    const r = Math.floor(idx / cols), c = idx % cols;
+    const g = state[idx].grid;
+    for (let y = 0; y < 16; y++)
+      for (let x = 0; x < 16; x++)
+        if (g[y][x]) ctx.fillRect(c * 16 + x, r * 16 + y, 1, 1);
+  }
+  const a = document.createElement("a");
+  a.download = "emoji_16x16_atlas.png";
+  a.href = cv.toDataURL("image/png");
+  a.click();
+  toast("Downloaded emoji_16x16_atlas.png (320×160)");
+};
+
+// Export 3x zoomed contact sheet
+document.getElementById("btnDownloadZoom").onclick = () => {
+  const cols = 20, rows = 10, scale = 3, pad = 3, cell = (16 + pad * 2) * scale;
+  const cv = document.createElement("canvas");
+  cv.width = cols * cell; cv.height = rows * cell;
+  const ctx = cv.getContext("2d");
+  ctx.fillStyle = "#f8f8f8";
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  for (let idx = 0; idx < state.length; idx++) {
+    const r = Math.floor(idx / cols), c = idx % cols;
+    const bx = c * cell, by = r * cell;
+    ctx.strokeStyle = "#dcdcdc";
+    ctx.strokeRect(bx + 0.5, by + 0.5, cell, cell);
+    ctx.fillStyle = "#111111";
+    const g = state[idx].grid;
+    for (let y = 0; y < 16; y++)
+      for (let x = 0; x < 16; x++)
+        if (g[y][x]) ctx.fillRect(bx + (pad + x) * scale, by + (pad + y) * scale, scale, scale);
+  }
+  const a = document.createElement("a");
+  a.download = "emoji_16x16_preview_3x.png";
+  a.href = cv.toDataURL("image/png");
+  a.click();
+  toast("Downloaded 3× preview PNG");
+};
+
+// Import 1x PNG (supports 320x160 20x10 OR 3424/3456x16 horizontal strip!)
+document.getElementById("btnLoadPng").onclick = () => document.getElementById("fileInput").click();
+document.getElementById("fileInput").onchange = e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  const im = new Image();
+  im.onload = () => {
+    URL.revokeObjectURL(url);
+    if (im.width % 16 !== 0 || im.height % 16 !== 0) {
+      toast(`Error: PNG must be a multiple of 16px (got ${im.width}x${im.height})`);
+      return;
+    }
+    const cv = document.createElement("canvas");
+    cv.width = im.width; cv.height = im.height;
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(im, 0, 0);
+    const px = ctx.getImageData(0, 0, cv.width, cv.height).data;
+    const cols = im.width / 16;
+    const total = Math.min(state.length, cols * (im.height / 16));
+    for (let idx = 0; idx < total; idx++) {
+      const tr = Math.floor(idx / cols), tc = idx % cols;
+      const g = Array.from({length: 16}, () => new Uint8Array(16));
+      let hasRed = false;
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const o = ((tr * 16 + y) * im.width + (tc * 16 + x)) * 4;
+          const r = px[o], gr = px[o+1], b = px[o+2];
+          if (r > 150 && r - gr > 60 && r - b > 60) { hasRed = true; }
+          else if (r + gr + b < 384) g[y][x] = 1;
+        }
+      }
+      state[idx].grid = g;
+      if (hasRed) state[idx].flagged = true;
+    }
+    renderList(); renderEditor(); saveLocal();
+    toast(`Imported ${total} tiles from ${file.name}`);
+  };
+  im.src = url;
+  e.target.value = "";
+};
+
+// Initial render (start on Flagged tab so the 14 touch-up targets are front & center)
+setFilter("all");
+selectGlyph(currentIdx);
+</script>
+</body>
+</html>

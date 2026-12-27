@@ -32,14 +32,7 @@ InkHUD::LogoApplet::LogoApplet() : concurrency::OSThread("LogoApplet")
 
 void InkHUD::LogoApplet::onRender(bool full)
 {
-    // Size  of the region which the logo should "scale to fit"
-    uint16_t logoWLimit = X(0.8);
-    uint16_t logoHLimit = Y(0.5);
-
-    // Get the max width and height we can manage within the region, while still maintaining aspect ratio
-    uint16_t logoW = getLogoWidth(logoWLimit, logoHLimit);
-    uint16_t logoH = getLogoHeight(logoWLimit, logoHLimit);
-
+    (void)full;
     // Where to place the center of the logo
     int16_t logoCX = X(0.5);
     int16_t logoCY = Y(0.5 - 0.05);
@@ -86,9 +79,15 @@ void InkHUD::LogoApplet::onRender(bool full)
         printAt(X(1), 0, textRight, RIGHT, TOP);
     }
 
-    return;
+#else
 
-#endif
+    // Size of the region which the logo should "scale to fit"
+    uint16_t logoWLimit = X(0.8);
+    uint16_t logoHLimit = Y(0.5);
+
+    // Get the max width and height we can manage within the region, while still maintaining aspect ratio
+    uint16_t logoW = getLogoWidth(logoWLimit, logoHLimit);
+    uint16_t logoH = getLogoHeight(logoWLimit, logoHLimit);
 
     drawLogo(logoCX, logoCY, logoW, logoH, inverted ? WHITE : BLACK);
 
@@ -107,6 +106,8 @@ void InkHUD::LogoApplet::onRender(bool full)
         setFont(fontTitle);
         printAt(X(0.5), logoB + Y(0.1), textTitle, CENTER, TOP);
     }
+
+#endif
 }
 
 void InkHUD::LogoApplet::onForeground()

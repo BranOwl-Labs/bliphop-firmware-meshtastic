@@ -572,3 +572,41 @@ pm_status_t pm_decode_brush_style(const uint8_t *data, size_t len, uint8_t *styl
     *style_out = (uint8_t)(data[0] & 0x0Fu);
     return PM_OK;
 }
+
+pm_status_t pm_decode_plain_text(const uint8_t *data, size_t len, pm_plain_text_t *out) {
+    if (!data || !out || len < 1u) return PM_ERR_TRUNCATED;
+    memset(out, 0, sizeof(*out));
+    uint8_t flags = data[0];
+    size_t pos = 1u;
+    if ((flags & 0x01u) != 0u) {
+        if (pos + 1u > len) return PM_ERR_TRUNCATED;
+        uint8_t pv = data[pos++];
+        if (pv != 0u) {
+            out->has_profile_ver = true;
+            out->profile_ver = pv;
+        }
+    }
+    if ((flags & 0x02u) != 0u) {
+        if (pos + 4u > len) return PM_ERR_TRUNCATED;
+        uint32_t sec = pm_read_be32(data + pos);
+        pos += 4u;
+        if (sec != 0u) {
+            out->has_created_at = true;
+            out->created_at_sec = sec;
+        }
+    }
+    if ((flags & 0x04u) != 0u) {
+        if (pos + 2u > len) return PM_ERR_TRUNCATED;
+        uint16_t target = pm_read_be16(data + pos);
+        pos += 2u;
+        if (target != 0u) {
+            out->has_reply_target = true;
+            out->reply_target_id = target;
+        }
+    }
+    if (pos < len) {
+        size_t n = pm_sanitize_text(data + pos, len - pos, out->text, sizeof(out->text), true);
+        out->text_len = (uint16_t)n;
+    }
+    return PM_OK;
+}

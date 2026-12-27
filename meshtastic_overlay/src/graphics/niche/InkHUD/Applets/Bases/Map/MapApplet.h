@@ -48,15 +48,6 @@ class MapApplet : public Applet
         bool isFavorite = false;
     };
 
-    struct Cluster {
-        int16_t x = 0;
-        int16_t y = 0;
-        uint16_t count = 1;
-        bool hasHopsAway = false;
-        uint8_t minHops = 255;
-        bool hasFavorite = false;
-    };
-
     Marker calculateMarker(float lat, float lng, bool hasHopsAway, uint8_t hopsAway, bool isFavorite = false);
     void calculateAllMarkers();
     void calculateMapScale();                           // Conversion factor for meters to pixels
@@ -64,7 +55,9 @@ class MapApplet : public Applet
 
     /* New layered map helpers */
     void drawBasemapLayer();
+#ifdef USE_PICTOMESH
     void drawStyledLineClipped(float x0, float y0, float x1, float y1, uint8_t onPx, uint8_t offPx);
+#endif
     void drawDottedCircle(int16_t cx, int16_t cy, int16_t r);
     void drawRadarAndChrome(int16_t selfX, int16_t selfY, uint16_t visibleNodes, uint16_t offscreenNodes);
     void drawClusteredMarkers(uint16_t *visibleOut, uint16_t *offscreenOut);

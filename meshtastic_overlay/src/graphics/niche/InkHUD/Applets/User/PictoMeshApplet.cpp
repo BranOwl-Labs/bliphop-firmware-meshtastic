@@ -88,7 +88,7 @@ void PictoMeshApplet::onRender(bool /*full*/)
 
     if (!canvas || !info.has_message) {
         setFont(fontMedium);
-        printAt(width() / 2, height() / 2 - 8, "PictoMesh", CENTER, MIDDLE);
+        printAt(width() / 2, height() / 2 - 8, "BlipHop", CENTER, MIDDLE);
         setFont(fontSmall);
         printAt(width() / 2, height() / 2 + 12, "Waiting for drawings...", CENTER, MIDDLE);
         return;
@@ -117,13 +117,25 @@ void PictoMeshApplet::onRender(bool /*full*/)
         drawRect(canvas->view_x0, canvas->view_y0, canvas->view_w, canvas->view_h, BLACK);
     }
 
-    /* 2. Vertical divider at x = 123 */
-    drawLine(123, 0, 123, height() - 1, BLACK);
-
-    /* 3. Right sidebar [127 .. 249] */
-    const int16_t sx = 127;
-    const int16_t sw = (int16_t)width() - sx - 2;
-    int16_t cy = 4;
+    /* 2. Divider + Sidebar (landscape: right of 122x122; portrait/square: below 122x122) */
+    const bool portrait = (height() > width()) || (width() < (PM_CANVAS_W + 40u));
+    int16_t sx = 0;
+    int16_t sw = 0;
+    int16_t cy = 0;
+    if (portrait) {
+        drawLine(0, PM_CANVAS_H + 1, width() - 1, PM_CANVAS_H + 1, BLACK);
+        sx = 4;
+        sw = (int16_t)width() - 8;
+        cy = (int16_t)PM_CANVAS_H + 5;
+    } else {
+        drawLine(PM_CANVAS_W + 1, 0, PM_CANVAS_W + 1, height() - 1, BLACK);
+        sx = (int16_t)PM_CANVAS_W + 5;
+        sw = (int16_t)width() - sx - 2;
+        cy = 4;
+    }
+    if (sw < 8 || cy >= (int16_t)height() - 4) {
+        return;
+    }
 
     /* Sender label */
     setFont(fontMedium);
@@ -184,7 +196,7 @@ void PictoMeshApplet::onRender(bool /*full*/)
     if (info.has_transcript && cy < (int16_t)height() - 10) {
         printWrapped(sx, cy, sw, info.transcript);
     } else if (canvas->has_unsupported_photo && cy < (int16_t)height() - 10) {
-        printWrapped(sx, cy, sw, "HD photo: view in PictoMesh app");
+        printWrapped(sx, cy, sw, "HD photo: view in BlipHop app");
     }
 }
 

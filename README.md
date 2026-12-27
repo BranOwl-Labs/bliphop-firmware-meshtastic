@@ -1,82 +1,166 @@
-# BlipHop v1 Firmware Support for Heltec MeshPocket (Gen 1, InkHUD)
+# BlipHop Meshtastic Firmware Overlay
 
-Static receive-and-render **BlipHop v1** support for the **Heltec MeshPocket Gen 1** (`nRF52840` + `SX1262` + `2.13"` `250 Ã— 122` 1-bit E-Ink running Meshtastic **InkHUD**).
+Optional custom firmware overlay and portable zero-`malloc` C99 decoder library (`lib/bliphop_core/`) for [meshtastic/firmware](https://github.com/meshtastic/firmware), maintained by **BranOwl Labs** for [BlipHop](https://bliphop.app).
 
-## What Is Supported (v1 Static Display)
+> **Stock Meshtastic First:** Core BlipHop messaging, drawings, photos, voice notes, and BLE Direct work 100% on stock Meshtastic firmware. Flashing this overlay is strictly optional for standalone E-Ink rendering, RAM-only burst hopping, zero-reboot preset switching, and Doodle Wall repeaters.
+>
+> **Pinned Upstream Base:** `meshtastic/firmware` commit [`54e0d8d`](UPSTREAM_MESHTASTIC_COMMIT) (`v2.7.26.54e0d8d`).
 
-* **Texts (`0x04 TEXT`, `0x22 AUDIO_TRANSCRIPT`):** Scaled crisp 5×7 bitmap font (`1×` / `2×` / `3×`), optional `rot256` rotation, UTF-8 control/Bidi sanitization, auto-contrast + 1 px halo over rasters and Meme style, plus **inline `12×12` 1-bit monochrome emojis** (`pm_emoji`). Audio transcripts render in the right-hand sidebar.
-* **InkHUD Inline Monochrome Emojis (Regular Meshtastic Messages & Node Names):** Renders **261 non-compound emojis** (`190` tightly bit-packed `12×12` sprites + `71` semantic aliases; `4,646 B` Flash total, `0 B` RAM) across all InkHUD screens (`AllMessage`, `ThreadedMessage`, `DM`, `Notification` banners, `NodeList`, `Map`, and emoji short names like `🖍️`), silently stripping `U+FE0E`/`U+FE0F` and Fitzpatrick skin-tone modifiers (`U+1F3FB..U+1F3FF`).
-* **Vector Drawings (`0x01 CANVAS_META`, `0x02 STROKE_DELTA4`, `0x03 STROKE_ABS`, `0x24 BRUSH_STYLE`, `0x08 FRAME_BREAK`):** Thick-capsule strokes, integer quadratic BÃ©zier curve smoothing, eraser restoring the underlying background grid/theme, Sketch/Crayon 1-bit brush styles, and clean Frame-0 isolation for flipbooks.
-* **Stamps (`0x05 STAMP`):** All 24 built-in v1 stamps (`0..23` matching `StampCatalog.kt`) + unknown fallback pre-baked as `24 Ã— 24` 1-bit sprites in Flash (`1,800 B` `.rodata`, `0 B` RAM) with fixed-point inverse-affine scaling and rotation.
-* **Mini-JBIG Images (`0x06 RASTER_START`, `0x07 RASTER_CHUNK`, `0x09 RASTER_REF`, `codec = 2`):** Bit-exact 1/2/3-bit spatial Mini-JBIG decoder (`128Ã—128` 1/2/3-bit & `256Ã—256` 1-bit Thermal, plus Gray-code Plane-0 MSB fallback for oversized multi-bit images), 2Ã—2 Bayer dithering onto 1-bit E-Ink, and full 2D transform blitting.
-* **Unsupported Media (`codec = 0/1`, `0x20/0x21`):** Clean `[PHOTO / ON PHONE]` placeholder and `[Voice Xs]` + transcript caption.
-* **BLE Coexistence:** `PictoMeshModule` listens passively on `PortNum::PRIVATE_APP (256)` and **always returns `ProcessMessage::CONTINUE`** so packets still forward over BLE to the Android BlipHop app.
-* **Upgraded InkHUD Map & Phone-Pushed Vector Basemap:** Replaces upstream `MapApplet` with self-centered 80th-percentile outlier-proof zoom, dotted radar range rings, proximity marker clustering + hop-based dot hierarchy, and a `<= 4 KB` `PMBM` v1 vector basemap layer (coastlines/rivers, major highways, borders) pushed from Android Radio Settings via local BLE `EXT_CONTROL` (`0x8A..0x8C`) and persisted in `/prefs/pm_basemap.bin`.
-* **Future NACK Readiness:** `pm_reasm` tracks exact received `seq` bitmasks (`0..254`) and exposes `pm_reasm_missing_seqs()` for future standalone NACK TX without changing core structs.
+**Quick Navigation:** [Hardware Targets](#supported-hardware-targets) · [BlipHop Features](#bliphop-features) · [Upstream Fixes](#general-meshtastic-fixes-upstream-candidates) · [Memory Footprint](#measured-memory-footprint-nrf52840--zero-malloc) · [Building](#building-firmware) · [Unit Tests](#running-desktop-c99-unit-tests) · [Docs](#documentation)
 
-## Static Memory Footprint (`nRF52840` â€” Zero `malloc`)
+---
 
-| Buffer | Size | Notes |
-| :--- | ---: | :--- |
-| `pm_canvas_t` | `1,952 B` | `122 Ã— 122` 1-bit offscreen canvas |
-| `pm_reasm_t` | `~8.4 KB` | 2 static message slots + shared `4 KB` compressed raster buffer + `512 B` exact byte-coverage bitmap |
-| `pm_scratch_t` (`union`) | `10,240 B` | Shared transient workspace for raw DEFLATE inflate (`2 KB`), 1-bit `256Ã—256` JBIG (`10 KB`), or 2/3-bit `128Ã—128` JBIG (`10 KB`) |
-| **Total Static RAM** | **~20.6 KB** | **0 bytes heap allocation** |
+## Supported Hardware Targets
 
-## Directory Layout
+Pre-built Nordic BLE OTA DFU (`.zip`) and USB bootloader (`.uf2`) packages are built in CI ([`.github/workflows/release.yml`](.github/workflows/release.yml)) with `manifest.json` and `SHA256SUMS.txt` for in-app updates:
 
-* `lib/bliphop_core/` â€” Portable C99 library (PlatformIO compatible via `library.json`, zero Meshtastic/Arduino deps).
-* `meshtastic_overlay/` â€” Drop-in `PictoMeshModule.{h,cpp}` and InkHUD `PictoMeshApplet.{h,cpp}` for `meshtastic/firmware`.
-* `tools/generate_stamps.py` — Regenerates `src/pm_stamps_24x24.h` + `test/stamps_contact_sheet.pbm`.
-* `tools/generate_emojis.py` — Regenerates `src/pm_emoji_12x12_data.h` + `test/emoji_contact_sheet.pbm` (190 monochrome `12×12` sprites + 71 aliases).
-* `tools/install_into_meshtastic.ps1` â€” Copies `lib/bliphop_core` and `meshtastic_overlay` into a local `meshtastic/firmware` clone.
-* [PORTING_AND_HAZARDS.md](PORTING_AND_HAZARDS.md) â€” Explicit record of upstream touchpoints, `nRF52840` memory/concurrency hazards, rebase checklist, and porting notes for other Meshtastic devices.
+| PlatformIO Environment | Hardware | Capabilities |
+| :--- | :--- | :--- |
+| `heltec-mesh-pocket-5000-inkhud` | Heltec MeshPocket Gen 1 (`5000 mAh`, `nRF52840`, `250 × 122` E-Ink) | Full InkHUD BlipHop viewer, inline `16×16` emojis, upgraded Map + vector basemap, Burst Hop, Preset Quick-Switch & Scanner, Airspace Survey, Doodle Wall |
+| `heltec-mesh-pocket-10000-inkhud` | Heltec MeshPocket Gen 1 (`10000 mAh`, `nRF52840`, `250 × 122` E-Ink) | Same as above |
+| `tracker-t1000-e` | Seeed SenseCAP Card Tracker T1000-E (`nRF52840`) | Burst Hop, Preset Quick-Switch & Scanner, Airspace Survey, Doodle Wall |
+| `rak4631` | RAK WisBlock 4631 (`nRF52840`) | Burst Hop, Preset Quick-Switch & Scanner, Airspace Survey, Doodle Wall |
+| *Any Meshtastic board* | Built with `-D USE_BLIPHOP_WALL` | Standalone **Doodle Wall (`BlipHopWall`)** public sketch guestbook repeater |
 
-## Running Desktop C99 Verification Tests
+---
 
-1. Regenerate golden wire fixtures from Kotlin (optional, already checked in under `test/fixtures/`):
-   ```powershell
-   gradle :app:testDebugUnitTest --tests "app.bliphop.protocol.FirmwareGoldenFixtureExportTest"
-   ```
-2. Compile and run `test_bliphop_core.c` (with `gcc`, `clang`, or `python -m ziglang cc`):
-   ```powershell
-   cd lib/bliphop_core/test
-   gcc -std=c99 -Wall -Wextra -Werror -I../include -I../src `
-       ../src/pm_inflate.c ../src/pm_wire.c ../src/pm_reasm.c ../src/pm_jbig.c ../src/pm_emoji.c ../src/pm_render.c `
-       test_bliphop_core.c -o test_bliphop_core.exe
-   .\test_bliphop_core.exe
-   ```
-   This verifies bit-exact Mini-JBIG parity against Kotlin across 1/2/3-bit and odd dimensions, tests raw DEFLATE + out-of-order reassembly + `C-1/C-2/C-4/C-16` hardening, and writes `out_*.pbm` canvas renders for visual inspection.
+## What's Included
 
-## Building MeshPocket Gen 1 Firmware (`meshtastic/firmware`)
+### BlipHop Features
 
-1. Clone upstream Meshtastic firmware:
-   ```powershell
-   git clone https://github.com/meshtastic/firmware.git ..\meshtastic-firmware
-   cd ..\meshtastic-firmware
-   git submodule update --init
-   ```
-2. Copy BlipHop core & overlay into the clone:
-   ```powershell
-   ..\bliphop\tools\install_into_meshtastic.ps1 -MeshtasticDir .
-   ```
-3. Add the **3 small wiring hooks** in `meshtastic-firmware`:
-   * **`variants/nrf52840/heltec_mesh_pocket/platformio.ini`** â€” under `[env:heltec-mesh-pocket-5000-inkhud]` and `[env:heltec-mesh-pocket-10000-inkhud]`, add `-D USE_BLIPHOP` to `build_flags`.
-   * **`src/modules/Modules.cpp`** â€” `#include "modules/PictoMeshModule.h"` and inside `setupModules()`:
-     ```cpp
-     #ifdef USE_BLIPHOP
-     new PictoMeshModule();
-     #endif
-     ```
-   * **`variants/nrf52840/heltec_mesh_pocket/nicheGraphics.h`** â€” `#include "graphics/niche/InkHUD/Applets/User/PictoMeshApplet.h"` and register alongside the existing user applets:
-     ```cpp
-     #ifdef USE_BLIPHOP
-     inkhud->addApplet("BlipHop", new InkHUD::PictoMeshApplet, true, true);
-     #endif
-     ```
-4. Build and flash UF2 (double-click MeshPocket RST button to mount the UF2 drive):
-   ```powershell
-   pio run -e heltec-mesh-pocket-5000-inkhud
-   # or:
-   pio run -e heltec-mesh-pocket-10000-inkhud
-   ```
+Enabled via `-D USE_PICTOMESH` (full BlipHop suite) or `-D USE_BLIPHOP_WALL` (standalone Doodle Wall repeater):
+
+- **Static E-Ink Canvas Viewer (`PictoMeshApplet`, `250 × 122` InkHUD):**
+  - Renders BlipHop v1 vector drawings (thick capsules, quadratic Bézier smoothing, flood fills, Sketch/Crayon 1-bit brushes, background-preserving eraser, flipbook Frame-0 isolation), `5×7` text with rotation & two-pass contrast halos, all 24 pre-baked `24 × 24` stamps (`1,800 B` Flash, `0 B` RAM), and bit-exact `1/2/3`-bit Mini-JBIG Retro Film photos (`2×2` Bayer dithered).
+  - Shows clean `[PHOTO / ON PHONE]` and `[Voice Xs]` + transcript placeholders for unsupported neural codecs (`codec = 0/1/3`).
+  - Strictly passive on OTA RX (`ProcessMessage::CONTINUE`), so a paired Android BlipHop app receives every packet over BLE unchanged.
+- **Open-Licensed `16×16` Inline Emojis (`pm_emoji`):**
+  - Covers **200 unique `16×16` monochrome sprites + 86 explicit aliases + 5 Unicode category fallbacks** (unknown smileys → `😐`, foods → `🍔`, flags → `🚩` with country-flag pair collapsing, nature → `🌲`, animals → `🐶`), using `7,144 B` `.rodata` Flash and **`0 B` RAM**.
+  - Works across BlipHop drawings and every InkHUD text screen (`AllMessage`, `ThreadedMessage`, `DM`, `Notification`, `NodeList`, `Map`, and emoji short names), stripping variation selectors, skin-tone modifiers, and flag tag characters.
+  - Derived from Google Noto Emoji (SIL OFL-1.1) and original BranOwl Labs pixel art; compiled from a checked-in `1×` PNG with zero OS font dependencies.
+- **Zero-Reboot Radio Control (`EXT_CONTROL`, local BLE only):**
+  - **Preset Quick-Switch & Regional Scanner:** Live RAM-only passive RX dwells with automatic TTL watchdog revert and optional quiet probe.
+  - **RAM-Only Burst Hopping (`FW_CAP_BURST_HOP`):** Autonomous short-dwell offload onto clean slots for multi-packet 0-hop transfers with PKI/private-channel auth gating, instant RSSI sniff, cooldown/duty caps, and zero flash writes.
+  - **Passive Airspace Survey:** Zero-allocation RAM packet, duplicate, and airtime counters.
+- **Phone-Pushed Vector Basemaps (`PMBM` v1):** `<= 4 KB` tangent-plane coastlines, rivers, highways, and borders stored in LittleFS (`/prefs/pm_basemap.bin`).
+- **Doodle Wall Repeater (`DoodleWallModule` / `pm_wall`):** Board-agnostic public guestbook on channel `BlipHopWall` with a 2-segment LittleFS FIFO ring and `hop_limit = 0` swap replies.
+
+### General Meshtastic Fixes (Upstream Candidates)
+
+In addition to BlipHop modules, this overlay carries standalone fixes for stock Meshtastic `v2.7.26` (tracked with upstream-PR readiness in [MODIFICATION_LOG.md](MODIFICATION_LOG.md)):
+
+- **BLE Battery Service (`NRF52Bluetooth.cpp`, `NimbleBluetooth.cpp`, `Power.cpp`):** Seeds GATT `0x2A19` on boot/connect and adds rate-limited notifications (`<= 1 / 5 min`, `>= 2%` delta or `>= 1%` below `15%`) across nRF52 and ESP32, fixing Android's `"0% battery remaining"` bug on GPS-less boards.
+- **BLE `ToRadio` Deduplication (`NRF52Bluetooth.cpp`, `NimbleBluetooth.cpp`):** Fixes missing packet-length and `250 ms` time-window checks that silently dropped consecutive identical packets or shorter prefix-matching writes.
+- **SX126x `reconfigure()` RX Sensitivity (`SX126xInterface.cpp`):** Re-applies `sx126x_rx_boosted_gain` and register `0x8B5` after live `reconfigure()`.
+- **InkHUD Map, Power & Stability (`MapApplet`, `PositionsApplet`, `BatteryIconApplet`):** Outlier-proof local-inlier viewport, proximity clustering, hop-weighted markers, radar rings, shared `.bss` `MapScratch` union (zero per-render heap allocations), `60 s` map refresh cooldown, and `±2%` battery icon hysteresis with a `+` charging indicator.
+
+---
+
+## Measured Memory Footprint (`nRF52840` — Zero `malloc`)
+
+All `bliphop_core` working buffers live in static `.bss` with **0 bytes of dynamic heap allocation**:
+
+| Component | Static RAM | Flash (`.text` + `.rodata`) | Notes |
+| :--- | ---: | ---: | :--- |
+| `pm_canvas_t` | `1,962 B` | — | `122 × 122` 1-bit offscreen canvas + header state |
+| `pm_reasm_t` | `10,704 B` | — | 2 message slots + shared `4 KB` compressed raster buffer + byte-coverage bitmap |
+| `pm_scratch_t` (`union`) | `10,240 B` | — | Shared workspace for raw DEFLATE inflate (`2 KB`) or Mini-JBIG (`10 KB`) |
+| `bliphop_core` (incl. `pm_emoji`) | **`22.37 KB`** (`22,906 B`) | **`~27.3 KB`** | Cortex-M4F (`-Os`); `pm_emoji` uses `7,144 B` `.rodata` Flash, `0 B` RAM |
+| Full `heltec-mesh-pocket-5000-inkhud` image | **`52.9%`** (`131.7 / 248.8 KB`) | **`87.0%`** (`709.4 / 815.1 KB`) | `~105.7 KB` Flash headroom remaining |
+
+---
+
+## Repository Layout
+
+| Path | Purpose |
+| :--- | :--- |
+| `lib/bliphop_core/` | Portable C99 decoder/renderer library (`library.json`, zero Meshtastic/Arduino deps) + desktop C99 tests under `test/`. |
+| `meshtastic_overlay/` | Drop-in Meshtastic modules (`PictoMeshModule`, `DoodleWallModule`), InkHUD applets, OEM branding prefs (`userPrefs.pictomesh.json`), and `upstream_hooks.patch`. |
+| `UPSTREAM_MESHTASTIC_COMMIT` | Exact pinned `meshtastic/firmware` SHA tested with this overlay. |
+| `tools/apply_overlay.py` | Cross-platform installer that syncs `lib/bliphop_core/`, copies `meshtastic_overlay/src/`, merges `userPrefs.jsonc`, and applies `upstream_hooks.patch`. |
+| `tools/install_into_meshtastic.ps1` | PowerShell helper for syncing `lib/bliphop_core/` and `meshtastic_overlay/` into an already-patched checkout. |
+| `tools/build_wall_any_board.ps1` | Builds standalone `BlipHopWall` firmware for any Meshtastic target via `PLATFORMIO_BUILD_FLAGS="-DUSE_BLIPHOP_WALL"`. |
+| `tools/package_release.py` | Packages verified BLE DFU `.zip`, `.uf2`, `manifest.json`, and `SHA256SUMS.txt` release artifacts. |
+| `tools/generate_emojis.py`, `tools/emoji_16x16_atlas.png`, `tools/emoji_studio.html` | Pure-stdlib `16×16` monochrome emoji compiler, canonical `320×160` (`20×10`) sprite sheet, and standalone browser pixel editor. |
+| `tools/generate_stamps.py`, `tools/generate_boot_logo.py` | Flash bitmap table generators for built-in stamps and the Signal Buddy boot/shutdown logo. |
+
+---
+
+## Building Firmware
+
+### 1. Check out the pinned `meshtastic/firmware` commit
+
+```bash
+UPSTREAM_COMMIT=$(tr -d ' \r\n' < UPSTREAM_MESHTASTIC_COMMIT)
+git init .meshtastic-upstream
+git -C .meshtastic-upstream remote add origin https://github.com/meshtastic/firmware.git
+git -C .meshtastic-upstream fetch --depth 1 origin "$UPSTREAM_COMMIT"
+git -C .meshtastic-upstream checkout FETCH_HEAD
+git -C .meshtastic-upstream submodule update --init --recursive --depth 1
+```
+
+*(On Windows PowerShell, set `$UPSTREAM_COMMIT = (Get-Content UPSTREAM_MESHTASTIC_COMMIT -Raw).Trim()` and pass `$UPSTREAM_COMMIT` in place of `"$UPSTREAM_COMMIT"`.)*
+
+### 2. Apply BlipHop core, overlay, and upstream hooks
+
+```bash
+python tools/apply_overlay.py .meshtastic-upstream
+```
+
+### 3. Build with PlatformIO
+
+```bash
+cd .meshtastic-upstream
+
+# Heltec MeshPocket Gen 1 (InkHUD, -D USE_PICTOMESH already enabled by patch)
+pio run -e heltec-mesh-pocket-5000-inkhud
+pio run -e heltec-mesh-pocket-10000-inkhud
+
+# Headless nRF52840 targets (Burst Hop + Preset Scan + Doodle Wall)
+PLATFORMIO_BUILD_FLAGS="-DUSE_PICTOMESH" pio run -e tracker-t1000-e
+PLATFORMIO_BUILD_FLAGS="-DUSE_PICTOMESH" pio run -e rak4631
+
+# Standalone Doodle Wall on any Meshtastic board (e.g., Heltec V3)
+PLATFORMIO_BUILD_FLAGS="-DUSE_BLIPHOP_WALL" pio run -e heltec-v3
+```
+
+Flash the generated `.uf2` via the board's USB UF2 bootloader drive, or flash `-ota.zip` via Nordic BLE DFU / BlipHop's in-app updater.
+
+---
+
+## Running Desktop C99 Unit Tests
+
+Golden wire fixtures live under `lib/bliphop_core/test/fixtures/` (exported from the Android repo with `gradle :app:testDebugUnitTest --tests "app.bliphop.protocol.FirmwareGoldenFixtureExportTest"`).
+
+Compile and run both host C99 test suites with `gcc`, `clang`, or `python -m ziglang cc`:
+
+```bash
+cd lib/bliphop_core/test
+
+# 1. Core wire, DEFLATE, reassembly, Mini-JBIG (decode + encode), emoji & renderer suite
+gcc -std=c99 -Wall -Wextra -Werror -I../include -I../src \
+    ../src/pm_inflate.c ../src/pm_wire.c ../src/pm_reasm.c \
+    ../src/pm_jbig.c ../src/pm_jbig_enc.c ../src/pm_emoji.c ../src/pm_render.c \
+    test_bliphop_core.c -o test_bliphop_core
+./test_bliphop_core
+
+# 2. Doodle Wall ring buffer & public-channel replay verification suite
+gcc -std=c99 -Wall -Wextra -Werror -I../include -I../src \
+    ../src/pm_inflate.c ../src/pm_wire.c ../src/pm_reasm.c ../src/pm_wall.c \
+    test_pm_wall.c -o test_pm_wall
+./test_pm_wall
+```
+
+*(On Windows PowerShell, use backticks `` ` `` for line continuation and `.exe` output filenames.)*
+
+### Editing the `16×16` Emoji Atlas
+
+1. Open [`tools/emoji_studio.html`](tools/emoji_studio.html) directly in any browser, edit pixels, and download `emoji_16x16_atlas.png` (`320×160`) into `tools/`.
+2. Run `python tools/generate_emojis.py` to regenerate `lib/bliphop_core/src/pm_emoji_16x16_data.h` and verify with `test_bliphop_core`.
+
+---
+
+## Documentation
+
+- **[MODIFICATION_LOG.md](MODIFICATION_LOG.md)** — Authoritative file-by-file inventory of all 21 stock Meshtastic modifications, upstream PR readiness, changelog, and rebase checklist.
+- **[PORTING_AND_HAZARDS.md](PORTING_AND_HAZARDS.md)** — Embedded RAM/stack/concurrency invariants, RF `reconfigure()` pitfalls, verification steps, and porting notes for other displays.

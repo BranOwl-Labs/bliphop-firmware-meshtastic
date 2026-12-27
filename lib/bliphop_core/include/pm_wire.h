@@ -164,6 +164,20 @@ pm_status_t pm_decode_audio_transcript(
 /** Decodes 0x24 BRUSH_STYLE. */
 pm_status_t pm_decode_brush_style(const uint8_t *data, size_t len, uint8_t *style_out);
 
+/** Decodes 0x28 OP_PLAIN_TEXT (sanitized UTF-8 text + optional profileVer/createdAt/replyTarget). */
+typedef struct {
+    bool     has_profile_ver;
+    uint8_t  profile_ver;
+    bool     has_created_at;
+    uint32_t created_at_sec;
+    bool     has_reply_target;
+    uint16_t reply_target_id;
+    uint16_t text_len;
+    char     text[256];
+} pm_plain_text_t;
+
+pm_status_t pm_decode_plain_text(const uint8_t *data, size_t len, pm_plain_text_t *out);
+
 /** Sanitizes UTF-8 text (strips C0/C1 controls & Unicode Bidi isolates/overrides). */
 size_t pm_sanitize_text(
     const uint8_t *src,

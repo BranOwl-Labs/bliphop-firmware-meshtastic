@@ -5,13 +5,13 @@
 
 #if (defined(USE_BLIPHOP_WALL) || defined(USE_PICTOMESH)) && !defined(MESHTASTIC_EXCLUDE_BLIPHOP_WALL)
 
-#include "AirTime.h"
+#include "airtime.h"
 #include "Channels.h"
 #include "FSCommon.h"
 #include "MeshService.h"
 #include "NodeDB.h"
 #include "RTC.h"
-#include "RadioLibInterface.h"
+#include "mesh/RadioLibInterface.h"
 #include "SPILock.h"
 #include "concurrency/LockGuard.h"
 #include "gps/GeoCoord.h"
@@ -227,10 +227,10 @@ bool DoodleWallModule::saveHostConfig()
     if (FSCom.exists(kWallCfgPath)) {
         FSCom.remove(kWallCfgPath);
     }
-#if defined(ARCH_NRF52) || defined(ARCH_STM32WL)
-    File f = FSCom.open(kWallCfgPath, FILE_O_WRITE);
-#else
+#if defined(ARCH_ESP32)
     File f = FSCom.open(kWallCfgPath, FILE_O_WRITE, true);
+#else
+    File f = FSCom.open(kWallCfgPath, FILE_O_WRITE);
 #endif
     if (!f) return false;
     uint8_t flags = (host_enabled_ ? 0x01u : 0x00u) |
@@ -371,8 +371,8 @@ bool DoodleWallModule::isBlipHopCarrierChannelIndex(uint8_t ch_idx) const
 
 bool DoodleWallModule::hasBlipHopChannel() const
 {
-    for (uint8_t i = 0u; i < MAX_NUM_CHANNELS; i++) {
-        if (isBlipHopCarrierChannelIndex(i)) return true;
+    for (uint32_t i = 0u; i < MAX_NUM_CHANNELS; i++) {
+        if (isBlipHopCarrierChannelIndex((ChannelIndex)i)) return true;
     }
     return false;
 }

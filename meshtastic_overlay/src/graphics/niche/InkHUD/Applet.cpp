@@ -573,6 +573,27 @@ void InkHUD::Applet::printWrapped(int16_t left, int16_t top, uint16_t width, con
 
     // Move through our text, character by character
     uint16_t wordStart = 0;
+#ifdef USE_PICTOMESH
+    bool lineHasEmoji = false;
+    auto lineAdvance = [&]() -> int16_t {
+        int16_t lh = static_cast<int16_t>(getFont().lineHeight());
+        if (lineHasEmoji && static_cast<int16_t>(PM_EMOJI_HEIGHT + 1u) > lh) {
+            return static_cast<int16_t>(PM_EMOJI_HEIGHT + 1u);
+        }
+        return lh;
+    };
+    auto strHasEmoji = [](const char *s) -> bool {
+        if (!s)
+            return false;
+        const uint8_t *p = reinterpret_cast<const uint8_t *>(s);
+        while (*p) {
+            if (p[1] != 0 && pm_emoji_decode_token(p[0], p[1]) >= 0)
+                return true;
+            p++;
+        }
+        return false;
+    };
+#endif
     for (uint16_t i = 0; i < text.length(); i++) {
 
         // Found: end of word (split by spaces or newline)
@@ -593,6 +614,7 @@ void InkHUD::Applet::printWrapped(int16_t left, int16_t top, uint16_t width, con
             uint16_t w, h;
 #ifdef USE_PICTOMESH
             measureTextWithEmojis(word.c_str(), getCursorX(), getCursorY(), &l, &t, &w, &h);
+            const bool wordHasEmoji = strHasEmoji(word.c_str());
 #else
             getTextBounds(word.c_str(), getCursorX(), getCursorY(), &l, &t, &w, &h);
 #endif
@@ -600,19 +622,24 @@ void InkHUD::Applet::printWrapped(int16_t left, int16_t top, uint16_t width, con
             // Word is short
             if (w < width) {
                 // Word fits on current line
-                if ((l + w + wSp) < left + width)
+                if ((l + w + wSp) < left + width) {
 #ifdef USE_PICTOMESH
                     printTextWithEmojis(word.c_str());
+                    if (wordHasEmoji)
+                        lineHasEmoji = true;
 #else
                     print(word.c_str());
 #endif
+                }
 
                 // Word doesn't fit on current line
                 else {
-                    setCursor(left, getCursorY() + getFont().lineHeight()); // Newline
 #ifdef USE_PICTOMESH
+                    setCursor(left, getCursorY() + lineAdvance()); // Newline
+                    lineHasEmoji = wordHasEmoji;
                     printTextWithEmojis(word.c_str());
 #else
+                    setCursor(left, getCursorY() + getFont().lineHeight()); // Newline
                     print(word.c_str());
 #endif
                 }
@@ -634,18 +661,24 @@ void InkHUD::Applet::printWrapped(int16_t left, int16_t top, uint16_t width, con
                 for (uint16_t c = 0; c < word.length(); c++) {
 #ifdef USE_PICTOMESH
                     char tok[3] = {word[c], 0, 0};
-                    if (c + 1 < word.length() &&
+                    bool isEmojiTok = false;
+                    if (static_cast<size_t>(c) + 1u < word.length() &&
                         pm_emoji_decode_token(static_cast<uint8_t>(word[c]), static_cast<uint8_t>(word[c + 1])) >= 0) {
                         tok[1] = word[c + 1];
+                        isEmojiTok = true;
                         c++;
                     }
                     measureTextWithEmojis(tok, getCursorX(), getCursorY(), &bx, &by, &bw, &bh);
 
                     // Manual newline, if next character/emoji will spill beyond screen edge
-                    if ((bx + bw) > left + width)
-                        setCursor(left, getCursorY() + getFont().lineHeight());
+                    if ((bx + bw) > left + width) {
+                        setCursor(left, getCursorY() + lineAdvance());
+                        lineHasEmoji = false;
+                    }
 
                     printTextWithEmojis(tok);
+                    if (isEmojiTok)
+                        lineHasEmoji = true;
 #else
                     char cstr[] = {word[c], 0};
                     getTextBounds(cstr, getCursorX(), getCursorY(), &bx, &by, &bw, &bh);
@@ -663,7 +696,12 @@ void InkHUD::Applet::printWrapped(int16_t left, int16_t top, uint16_t width, con
 
         // If word was terminated by a newline char, manually add the new line now
         if (text[i] == '\n') {
+#ifdef USE_PICTOMESH
+            setCursor(left, getCursorY() + lineAdvance()); // Manual newline
+            lineHasEmoji = false;
+#else
             setCursor(left, getCursorY() + getFont().lineHeight()); // Manual newline
+#endif
             wordStart = i + 1; // New word begins after the newline. Otherwise print will add an *extra* line
         }
     }
@@ -690,7 +728,20 @@ uint32_t InkHUD::Applet::getWrappedTextHeight(int16_t left, uint16_t width, cons
 
     // Note: printWrapped() offsets the initial cursor position by heightAboveCursor() val,
     // so we need to account for that when determining the height
-    return (getCursorY() + getFont().heightBelowCursor());
+    uint32_t totalH = static_cast<uint32_t>(getCursorY() + getFont().heightBelowCursor());
+#ifdef USE_PICTOMESH
+    if (getFont().lineHeight() < PM_EMOJI_HEIGHT) {
+        const uint8_t *p = reinterpret_cast<const uint8_t *>(text.c_str());
+        while (*p) {
+            if (p[1] != 0 && pm_emoji_decode_token(p[0], p[1]) >= 0) {
+                totalH += static_cast<uint32_t>((PM_EMOJI_HEIGHT - getFont().lineHeight() + 1u) / 2u);
+                break;
+            }
+            p++;
+        }
+    }
+#endif
+    return totalH;
 }
 
 // Fill a region with sparse diagonal lines, to create a pseudo-translucent fill

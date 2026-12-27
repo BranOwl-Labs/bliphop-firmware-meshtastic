@@ -1,7 +1,8 @@
 /**
- * BlipHop / PictoMesh 12x12 1-Bit Monochrome Emoji Atlas
+ * BlipHop / PictoMesh 16x16 1-Bit Monochrome Emoji Atlas
  *
  * Pure C99, zero heap allocation, zero static RAM (all tables in .rodata Flash).
+ * Derived from Google Noto Emoji (SIL OFL-1.1) and original BranOwl Labs pixel art.
  * Shared between:
  *  - bliphop_core OP_TEXT drawing renderer (pm_render.c)
  *  - Meshtastic InkHUD text pipeline (AppletFont.cpp + Applet.cpp)
@@ -17,9 +18,9 @@
 extern "C" {
 #endif
 
-#define PM_EMOJI_WIDTH     12u
-#define PM_EMOJI_HEIGHT    12u
-#define PM_EMOJI_ADVANCE   13u  /* 12 px sprite + 1 px inter-glyph gap */
+#define PM_EMOJI_WIDTH     16u
+#define PM_EMOJI_HEIGHT    16u
+#define PM_EMOJI_ADVANCE   17u  /* 16 px sprite + 1 px inter-glyph gap */
 
 /*
  * 7-bit-clean 2-byte inline escape token for InkHUD single-byte font strings.
@@ -36,14 +37,15 @@ extern "C" {
 #define PM_EMOJI_ESC_LAST  0x1Fu
 #define PM_EMOJI_ESC_BASE  0x30u
 
-/** Number of unique 12x12 monochrome emoji sprites stored in Flash. */
+/** Number of unique 16x16 monochrome emoji sprites stored in Flash. */
 uint16_t pm_emoji_glyph_count(void);
 
 /** Number of additional codepoint aliases mapped onto canonical sprites. */
 uint16_t pm_emoji_alias_count(void);
 
 /**
- * Look up a Unicode scalar codepoint in the emoji atlas (canonical + aliases).
+ * Look up a Unicode scalar codepoint in the emoji atlas (canonical + aliases +
+ * category fallbacks for unknown smileys, foods, flags, nature, and animals).
  * Returns glyph index (0 .. pm_emoji_glyph_count() - 1) on match, or -1 if unsupported.
  */
 int16_t pm_emoji_lookup(uint32_t codepoint);
@@ -51,12 +53,19 @@ int16_t pm_emoji_lookup(uint32_t codepoint);
 /**
  * Returns true for non-spacing emoji modifiers that should be dropped silently
  * rather than rendered as an unprintable fallback (U+FE0E, U+FE0F, Fitzpatrick
- * skin-tone modifiers U+1F3FB..U+1F3FF).
+ * skin-tone modifiers U+1F3FB..U+1F3FF, and subdivision flag tags U+E0020..U+E007F).
  */
 bool pm_emoji_is_ignorable_modifier(uint32_t codepoint);
 
 /**
- * Query a single 1-bit pixel of a 12x12 emoji sprite.
+ * Returns true for Regional Indicator Symbols (U+1F1E6..U+1F1FF) used in pairs
+ * to encode country flags (e.g. U+1F1FA U+1F1F8). Callers can collapse adjacent
+ * Regional Indicator pairs into a single flag glyph instead of emitting two.
+ */
+bool pm_emoji_is_regional_indicator(uint32_t codepoint);
+
+/**
+ * Query a single 1-bit pixel of a 16x16 emoji sprite.
  * Returns true if the pixel is ink (foreground), false if background/out-of-bounds.
  */
 bool pm_emoji_get_pixel(uint8_t glyph_idx, uint8_t x, uint8_t y);

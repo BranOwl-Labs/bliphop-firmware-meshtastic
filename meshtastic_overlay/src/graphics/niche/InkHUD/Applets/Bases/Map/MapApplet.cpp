@@ -23,6 +23,38 @@ constexpr float kMinMapWidthMeters  = 1600.0f;
 constexpr float kMinMapHeightMeters = 800.0f;
 constexpr int16_t kClusterRadiusPx  = 9;
 
+struct MapPtInfo {
+    float em;
+    float nm;
+    float dist;
+    bool isDirect;
+};
+
+struct MapCluster {
+    int16_t x;
+    int16_t y;
+    uint16_t count;
+    bool hasHopsAway;
+    uint8_t minHops;
+    bool hasFavorite;
+};
+
+/* Single shared .bss scratch union so non-overlapping map phases reuse RAM (~2.5 KB vs ~5.3 KB separate) */
+union MapScratch {
+    struct {
+        float lats[128];
+        float lngs[128];
+    } median;
+    struct {
+        MapPtInfo pts[128];
+        float dists[128];
+    } bounds;
+    float sizeDists[128];
+    MapCluster clusters[64];
+};
+static MapScratch gMapScratch;
+
+#ifdef USE_PICTOMESH
 /* Cohen-Sutherland outcodes for fast segment clipping to [0, maxX] x [0, maxY] */
 static uint8_t outCode(float x, float y, float maxX, float maxY)
 {
@@ -66,6 +98,7 @@ static bool clipLine(float &x0, float &y0, float &x1, float &y1, float maxX, flo
     }
     return false;
 }
+#endif
 
 static void formatDistShort(float meters, bool imperial, char *out, size_t len)
 {
@@ -109,6 +142,7 @@ static float pickNiceRingMeters(float targetMeters, bool imperial)
 
 } // namespace
 
+#ifdef USE_PICTOMESH
 void InkHUD::MapApplet::drawStyledLineClipped(float x0, float y0, float x1, float y1, uint8_t onPx, uint8_t offPx)
 {
     const float maxX = (float)(width() - 1);
@@ -133,7 +167,8 @@ void InkHUD::MapApplet::drawStyledLineClipped(float x0, float y0, float x1, floa
     const uint16_t period = (uint16_t)onPx + (uint16_t)offPx;
     uint16_t step = 0;
 
-    for (int guard = 0; guard < 512; guard++) {
+    const int maxSteps = (int)width() + (int)height() + 16;
+    for (int guard = 0; guard < maxSteps; guard++) {
         if ((step % period) < onPx) {
             drawPixel(ix0, iy0, BLACK);
         }
@@ -144,6 +179,7 @@ void InkHUD::MapApplet::drawStyledLineClipped(float x0, float y0, float x1, floa
         step++;
     }
 }
+#endif
 
 void InkHUD::MapApplet::drawDottedCircle(int16_t cx, int16_t cy, int16_t r)
 {
@@ -246,8 +282,9 @@ void InkHUD::MapApplet::drawRadarAndChrome(int16_t selfX, int16_t selfY, uint16_
     const int16_t w = (int16_t)width();
     const int16_t h = (int16_t)height();
 
-    /* Pick a clean round radar ring radius (~34 px, so 1..2 rings fit comfortably in 122px height) */
-    const float desiredRingM = (metersToPx > 1e-6f) ? (34.0f / metersToPx) : 1000.0f;
+    /* Pick a clean round radar ring radius (~28% of min screen dim, so 1..2 rings fit cleanly on any display) */
+    const float targetRingPx = std::max(18.0f, (float)std::min(w, h) * 0.28f);
+    const float desiredRingM = (metersToPx > 1e-6f) ? (targetRingPx / metersToPx) : 1000.0f;
     const float ringM = pickNiceRingMeters(desiredRingM * 0.72f, imperial);
     const int16_t ringPx = (int16_t)lroundf(ringM * metersToPx);
     if (ringPx >= 14 && ringPx <= h) {
@@ -314,7 +351,7 @@ void InkHUD::MapApplet::drawClusteredMarkers(uint16_t *visibleOut, uint16_t *off
         return ha < hb;
     });
 
-    static Cluster clusters[kMaxMapClusters];
+    MapCluster *clusters = gMapScratch.clusters;
     size_t clusterCount = 0;
 
     uint16_t vis = 0;
@@ -346,7 +383,7 @@ void InkHUD::MapApplet::drawClusteredMarkers(uint16_t *visibleOut, uint16_t *off
 
         bool merged = false;
         for (size_t ci = 0; ci < clusterCount; ci++) {
-            Cluster &cl = clusters[ci];
+            MapCluster &cl = clusters[ci];
             int32_t dx = (int32_t)mx - (int32_t)cl.x;
             int32_t dy = (int32_t)my - (int32_t)cl.y;
             if (dx * dx + dy * dy <= clusterDistSq) {
@@ -361,7 +398,7 @@ void InkHUD::MapApplet::drawClusteredMarkers(uint16_t *visibleOut, uint16_t *off
             }
         }
         if (!merged && clusterCount < kMaxMapClusters) {
-            Cluster &cl = clusters[clusterCount++];
+            MapCluster &cl = clusters[clusterCount++];
             cl.x = mx;
             cl.y = my;
             cl.count = 1;
@@ -375,7 +412,7 @@ void InkHUD::MapApplet::drawClusteredMarkers(uint16_t *visibleOut, uint16_t *off
     setFont(fontSmall);
     for (int pass = 0; pass < 3; pass++) {
         for (size_t ci = 0; ci < clusterCount; ci++) {
-            const Cluster &cl = clusters[ci];
+            const MapCluster &cl = clusters[ci];
             const bool isCluster = (cl.count >= 2u);
             const bool isHigh = cl.hasFavorite || (cl.hasHopsAway && cl.minHops == 0u);
             const bool isMid = (!isHigh && cl.hasHopsAway && cl.minHops == 1u);
@@ -460,12 +497,18 @@ void InkHUD::MapApplet::onRender(bool full)
     int16_t selfX = X(0.5);
     int16_t selfY = Y(0.5);
     bool hasSelf = false;
+    bool selfOnScreen = false;
     meshtastic_NodeInfoLite *ourNode = nodeDB->getMeshNode(nodeDB->getNodeNum());
     if (ourNode && nodeDB->hasValidPosition(ourNode)) {
         Marker self = calculateMarker(ourNode->position.latitude_i * 1e-7f, ourNode->position.longitude_i * 1e-7f, false, 0, false);
-        selfX = X(0.5) + (int16_t)lroundf(self.eastMeters * metersToPx);
-        selfY = Y(0.5) - (int16_t)lroundf(self.northMeters * metersToPx);
+        const float fx = (float)X(0.5) + (self.eastMeters * metersToPx);
+        const float fy = (float)Y(0.5) - (self.northMeters * metersToPx);
         hasSelf = true;
+        if (fx >= 0.0f && fx < (float)width() && fy >= 0.0f && fy < (float)height()) {
+            selfX = (int16_t)lroundf(fx);
+            selfY = (int16_t)lroundf(fy);
+            selfOnScreen = true;
+        }
     }
 
     // 4. Clustered, decluttered node markers + off-screen edge ticks
@@ -477,13 +520,13 @@ void InkHUD::MapApplet::onRender(bool full)
     drawRadarAndChrome(selfX, selfY, visibleNodes, offscreenNodes);
 
     // 6. Draw our own node LAST with crisp bullseye crosshair (or hollow anchor reticle if using basemap center)
-    if (hasSelf) {
+    if (hasSelf && selfOnScreen) {
         fillCircle(selfX, selfY, 7, WHITE);
         drawCircle(selfX, selfY, 5, BLACK);
         fillCircle(selfX, selfY, 2, BLACK);
         drawLine(selfX - 7, selfY, selfX + 7, selfY, BLACK);
         drawLine(selfX, selfY - 7, selfX, selfY + 7, BLACK);
-    } else {
+    } else if (!hasSelf) {
         fillCircle(selfX, selfY, 5, WHITE);
         drawCircle(selfX, selfY, 4, BLACK);
         drawLine(selfX - 6, selfY, selfX - 2, selfY, BLACK);
@@ -525,8 +568,8 @@ void InkHUD::MapApplet::getMapCenter(float *lat, float *lng)
         anchorLat = ourNode->position.latitude_i * 1e-7f;
         anchorLng = ourNode->position.longitude_i * 1e-7f;
     } else {
-        static float lats[kMaxMapMarkers];
-        static float lngs[kMaxMapMarkers];
+        float *lats = gMapScratch.median.lats;
+        float *lngs = gMapScratch.median.lngs;
         size_t coordCount = 0;
         for (uint32_t i = 0; i < nodeDB->getNumMeshNodes() && coordCount < kMaxMapMarkers; i++) {
             meshtastic_NodeInfoLite *node = nodeDB->getMeshNodeByIndex(i);
@@ -544,14 +587,8 @@ void InkHUD::MapApplet::getMapCenter(float *lat, float *lng)
     }
 
     /* Project candidate peers relative to anchor to reject distant multi-hop outliers (zero heap allocs) */
-    struct PtInfo {
-        float em;
-        float nm;
-        float dist;
-        bool isDirect;
-    };
-    static PtInfo pts[kMaxMapMarkers];
-    static float dists[kMaxMapMarkers];
+    MapPtInfo *pts = gMapScratch.bounds.pts;
+    float *dists = gMapScratch.bounds.dists;
     size_t ptCount = 0;
     size_t directCount = 0;
     for (uint32_t i = 0; i < nodeDB->getNumMeshNodes() && ptCount < kMaxMapMarkers; i++) {
@@ -630,7 +667,7 @@ void InkHUD::MapApplet::getMapSize(uint32_t *wMeters, uint32_t *hMeters)
     }
 
     /* Fit the exact bounding box of {ourNode} U {local inlier nodes} (zero heap allocs) */
-    static float dists[kMaxMapMarkers];
+    float *dists = gMapScratch.sizeDists;
     size_t directCount = 0;
     for (uint16_t i = 0; i < markerCount; i++) {
         if (markers_[i].isFavorite || (markers_[i].hasHopsAway && markers_[i].hopsAway <= 1u)) {
@@ -705,13 +742,16 @@ void InkHUD::MapApplet::drawLabeledMarker(meshtastic_NodeInfoLite *node)
                                node->hops_away,
                                node->is_favorite);
 
-    int16_t markerX = X(0.5) + (int16_t)lroundf(m.eastMeters * metersToPx);
-    int16_t markerY = Y(0.5) - (int16_t)lroundf(m.northMeters * metersToPx);
+    const float fx = (float)X(0.5) + (m.eastMeters * metersToPx);
+    const float fy = (float)Y(0.5) - (m.northMeters * metersToPx);
 
-    /* Skip drawing a floating label if this node is currently off-screen */
-    if (markerX < 2 || markerX > (int16_t)width() - 3 || markerY < 2 || markerY > (int16_t)height() - 3) {
+    /* Bounds-check in float BEFORE narrowing to int16_t so distant outliers never wrap onto screen */
+    if (fx < 2.0f || fx > (float)(width() - 3) || fy < 2.0f || fy > (float)(height() - 3)) {
         return;
     }
+
+    int16_t markerX = (int16_t)lroundf(fx);
+    int16_t markerY = (int16_t)lroundf(fy);
 
     constexpr uint16_t paddingH = 2;
     constexpr uint16_t paddingW = 4;
@@ -733,12 +773,12 @@ void InkHUD::MapApplet::drawLabeledMarker(meshtastic_NodeInfoLite *node)
     else if (config.lora.hop_limit == 0u)
         markerSize = markerSizeMax;
     else
-        markerSize = map(node->hops_away, 0, config.lora.hop_limit, markerSizeMax, markerSizeMin);
+        markerSize = (uint8_t)(markerSizeMax - ((uint32_t)node->hops_away * (markerSizeMax - markerSizeMin)) / config.lora.hop_limit);
 
     uint16_t textW = getTextWidth(shortName);
     if (textW == 0) paddingInnerW = 0;
     uint16_t textH = fontSmall.lineHeight();
-    uint16_t labelH = paddingH + max((int16_t)(textH), (int16_t)markerSize) + paddingH;
+    uint16_t labelH = paddingH + std::max<int16_t>((int16_t)textH, (int16_t)markerSize) + paddingH;
     int16_t labelY = markerY - (labelH / 2);
     int16_t textY = markerY;
     uint16_t labelW = paddingW + markerSize + paddingInnerW + textW + paddingW;
@@ -814,6 +854,10 @@ void InkHUD::MapApplet::calculateAllMarkers()
 
 void InkHUD::MapApplet::calculateMapScale()
 {
+    if (width() == 0 || height() == 0) {
+        metersToPx = 0.0f;
+        return;
+    }
     if (widthMeters == 0u) widthMeters = (uint32_t)kMinMapWidthMeters;
     if (heightMeters == 0u) heightMeters = (uint32_t)kMinMapHeightMeters;
 

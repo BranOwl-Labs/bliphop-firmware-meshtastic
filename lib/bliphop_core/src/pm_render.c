@@ -332,7 +332,7 @@ static void draw_glyph_5x7(
     }
 }
 
-static void draw_glyph_emoji_12x12(
+static void draw_glyph_emoji(
     pm_canvas_t *c,
     int x0, int y0,
     uint8_t glyph_idx,
@@ -402,7 +402,7 @@ static void render_text(
     int logical_px = 8 + (int)txt.font_size * 2;
     int screen_px = (logical_px * (int)c->view_w) / (int)(meta->width ? meta->width : 256);
     int scale = (screen_px >= 16) ? 3 : ((screen_px >= 10) ? 2 : 1);
-    int emoji_scale = (scale >= 3) ? 2 : 1;
+    int emoji_scale = 1;
     int emoji_h = (int)PM_EMOJI_HEIGHT * emoji_scale;
     int emoji_y_offset = (7 * scale - emoji_h) / 2;
 
@@ -421,6 +421,7 @@ static void render_text(
     int line_adv_y = adv_y;
 
     uint16_t i = 0;
+    bool prev_was_ri = false;
     while (i < txt.text_len) {
         uint32_t cp = 0;
         uint8_t consumed = pm_emoji_decode_utf8(
@@ -432,12 +433,14 @@ static void render_text(
         i = (uint16_t)(i + consumed);
 
         if (cp == (uint32_t)'\n') {
+            prev_was_ri = false;
             cur_x = anchor_x;
             cur_y += line_adv_y;
             line_adv_y = adv_y;
             continue;
         }
         if (cp < 0x80u) {
+            prev_was_ri = false;
             draw_glyph_5x7(
                 c, cur_x, cur_y, (char)cp, scale, ink, halo,
                 has_rot, anchor_x, anchor_y + 6 * scale, cos_q14, sin_q14
@@ -448,9 +451,18 @@ static void render_text(
         if (pm_emoji_is_ignorable_modifier(cp)) {
             continue;
         }
+        if (pm_emoji_is_regional_indicator(cp)) {
+            if (prev_was_ri) {
+                prev_was_ri = false;
+                continue;
+            }
+            prev_was_ri = true;
+        } else {
+            prev_was_ri = false;
+        }
         int16_t glyph_idx = pm_emoji_lookup(cp);
         if (glyph_idx >= 0) {
-            draw_glyph_emoji_12x12(
+            draw_glyph_emoji(
                 c, cur_x, cur_y + emoji_y_offset, (uint8_t)glyph_idx, emoji_scale,
                 ink, halo, has_rot, anchor_x, anchor_y + 6 * scale, cos_q14, sin_q14
             );
@@ -962,6 +974,74 @@ static void render_fill(
     }
 }
 
+static void render_plain_text_card(
+    pm_canvas_t *c,
+    const char *text,
+    bool dark_bg
+) {
+    if (!c || !text || text[0] == '\0') return;
+    bool ink = !dark_bg;
+    int x_start = (int)c->view_x0 + 4;
+    int x_max = (int)(c->view_x0 + c->view_w) - 4;
+    int y_max = (int)(c->view_y0 + c->view_h) - 8;
+    int cur_x = x_start;
+    int cur_y = (int)c->view_y0 + 6;
+    int line_h = 10;
+
+    size_t len = strlen(text);
+    size_t i = 0u;
+    bool prev_was_ri = false;
+    while (i < len && cur_y <= y_max) {
+        uint32_t cp = 0u;
+        uint8_t consumed = pm_emoji_decode_utf8((const uint8_t *)(text + i), len - i, &cp);
+        if (consumed == 0u) break;
+        i += consumed;
+
+        if (cp == (uint32_t)'\n') {
+            prev_was_ri = false;
+            cur_x = x_start;
+            cur_y += line_h;
+            line_h = 10;
+            continue;
+        }
+        if (pm_emoji_is_ignorable_modifier(cp)) continue;
+
+        if (cp < 0x80u) {
+            prev_was_ri = false;
+            if (cur_x + 6 > x_max) {
+                cur_x = x_start;
+                cur_y += line_h;
+                line_h = 10;
+                if (cur_y > y_max) break;
+            }
+            draw_glyph_5x7(c, cur_x, cur_y, (char)cp, 1, ink, false, false, 0, 0, 16384, 0);
+            cur_x += 6;
+        } else {
+            if (pm_emoji_is_regional_indicator(cp)) {
+                if (prev_was_ri) {
+                    prev_was_ri = false;
+                    continue;
+                }
+                prev_was_ri = true;
+            } else {
+                prev_was_ri = false;
+            }
+            int16_t gidx = pm_emoji_lookup(cp);
+            if (gidx >= 0) {
+                if (cur_x + (int)PM_EMOJI_ADVANCE > x_max) {
+                    cur_x = x_start;
+                    cur_y += line_h;
+                    line_h = 10;
+                    if (cur_y > y_max) break;
+                }
+                draw_glyph_emoji(c, cur_x, cur_y - 4, (uint8_t)gidx, 1, ink, false, false, 0, 0, 16384, 0);
+                cur_x += (int)PM_EMOJI_ADVANCE;
+                if ((int)PM_EMOJI_HEIGHT + 2 > line_h) line_h = (int)PM_EMOJI_HEIGHT + 2;
+            }
+        }
+    }
+}
+
 pm_status_t pm_render_slot(
     const pm_reasm_t *reasm,
     int8_t slot_index,
@@ -1125,6 +1205,11 @@ pm_status_t pm_render_slot(
             default:
                 break;
         }
+    }
+
+    /* Render pure OP_PLAIN_TEXT (0x28) messages cleanly onto the canvas when no drawing TLVs exist */
+    if (slot->tlv_count == 0u && slot->has_transcript && !slot->has_audio) {
+        render_plain_text_card(canvas, slot->transcript, dark_bg);
     }
 
     return PM_OK;

@@ -444,24 +444,17 @@ pm_ingest_result_t pm_reasm_ingest(
                 break;
             }
             case PM_OP_PLAIN_TEXT: {
-                /* F3: Decode OP_PLAIN_TEXT (0x28) UTF-8 text into slot->transcript so e-ink shows text! */
-                if (tlv.len >= 1u) {
-                    uint8_t flags = tlv.data[0];
-                    size_t off = 1u;
-                    if ((flags & 0x01u) && off + 1u <= tlv.len) off += 1u; /* profileVer */
-                    if ((flags & 0x02u) && off + 4u <= tlv.len) off += 4u; /* createdAtSec */
-                    if ((flags & 0x04u) && off + 2u <= tlv.len) off += 2u; /* replyTargetId */
-                    if (off < tlv.len) {
-                        size_t avail = tlv.len - off;
-                        size_t cur_len = strlen(slot->transcript);
-                        size_t room = (sizeof(slot->transcript) - 1u) > cur_len
-                            ? (sizeof(slot->transcript) - 1u - cur_len) : 0u;
-                        size_t copy_n = avail < room ? avail : room;
-                        if (copy_n > 0u) {
-                            memcpy(slot->transcript + cur_len, tlv.data + off, copy_n);
-                            slot->transcript[cur_len + copy_n] = '\0';
-                            slot->has_transcript = true;
-                        }
+                /* Decode sanitized OP_PLAIN_TEXT (0x28) UTF-8 text into slot->transcript */
+                pm_plain_text_t pt;
+                if (pm_decode_plain_text(tlv.data, tlv.len, &pt) == PM_OK && pt.text_len > 0u) {
+                    size_t cur_len = strlen(slot->transcript);
+                    size_t room = (sizeof(slot->transcript) - 1u) > cur_len
+                        ? (sizeof(slot->transcript) - 1u - cur_len) : 0u;
+                    size_t copy_n = (size_t)pt.text_len < room ? (size_t)pt.text_len : room;
+                    if (copy_n > 0u) {
+                        memcpy(slot->transcript + cur_len, pt.text, copy_n);
+                        slot->transcript[cur_len + copy_n] = '\0';
+                        slot->has_transcript = true;
                     }
                 }
                 break;

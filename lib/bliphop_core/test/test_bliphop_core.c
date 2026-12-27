@@ -284,44 +284,91 @@ static void test_adversarial_and_corner_cases(void) {
 }
 
 static void test_emoji_atlas_and_op_text(void) {
-    CHECK(pm_emoji_glyph_count() == 190u);
-    CHECK(pm_emoji_alias_count() == 71u);
+    CHECK(pm_emoji_glyph_count() == 200u);
+    CHECK(pm_emoji_alias_count() == 86u);
 
-    /* Canonical lookups (including user-requested additions & peach retention) */
+    /* Canonical lookups (including Meshtastic additions & peach retention) */
     int16_t g_grin     = pm_emoji_lookup(0x1F600u); /* 😀 */
     int16_t g_joy      = pm_emoji_lookup(0x1F602u); /* 😂 */
+    int16_t g_neutral  = pm_emoji_lookup(0x1F610u); /* 😐 */
     int16_t g_heart    = pm_emoji_lookup(0x2764u);  /* ❤️ */
     int16_t g_peach    = pm_emoji_lookup(0x1F351u); /* 🍑 */
     int16_t g_apple    = pm_emoji_lookup(0x1F34Eu); /* 🍎 */
+    int16_t g_burger   = pm_emoji_lookup(0x1F354u); /* 🍔 */
+    int16_t g_tree     = pm_emoji_lookup(0x1F332u); /* 🌲 */
+    int16_t g_dog      = pm_emoji_lookup(0x1F436u); /* 🐶 */
+    int16_t g_monkey   = pm_emoji_lookup(0x1F435u); /* 🐵 */
+    int16_t g_soccer   = pm_emoji_lookup(0x26BDu);  /* ⚽ */
     int16_t g_snowman  = pm_emoji_lookup(0x2603u);  /* ☃️ */
     int16_t g_moonface = pm_emoji_lookup(0x1F31Du); /* 🌝 */
     int16_t g_crayon   = pm_emoji_lookup(0x1F58Du); /* 🖍️ */
     int16_t g_owl      = pm_emoji_lookup(0x1F989u); /* 🦉 */
     int16_t g_thumbsup = pm_emoji_lookup(0x1F44Du); /* 👍 */
-    CHECK(g_grin >= 0 && g_joy >= 0 && g_heart >= 0);
-    CHECK(g_peach >= 0 && g_apple >= 0 && g_peach != g_apple);
+    int16_t g_salute   = pm_emoji_lookup(0x1FAE1u); /* 🫡 */
+    int16_t g_bars     = pm_emoji_lookup(0x1F4F6u); /* 📶 */
+    int16_t g_tower    = pm_emoji_lookup(0x1F5FCu); /* 🗼 */
+    int16_t g_tiger    = pm_emoji_lookup(0x1F42Fu); /* 🐯 */
+    int16_t g_flag     = pm_emoji_lookup(0x1F6A9u); /* 🚩 */
+    CHECK(g_grin >= 0 && g_joy >= 0 && g_neutral >= 0 && g_heart >= 0);
+    CHECK(g_peach >= 0 && g_apple >= 0 && g_burger >= 0 && g_peach != g_apple);
+    CHECK(g_tree >= 0 && g_dog >= 0 && g_monkey >= 0 && g_soccer >= 0);
     CHECK(g_snowman >= 0 && g_moonface >= 0 && g_crayon >= 0 && g_owl >= 0 && g_thumbsup >= 0);
+    CHECK(g_salute >= 0 && g_bars >= 0 && g_tower >= 0 && g_tiger >= 0 && g_flag >= 0);
 
-    /* Alias collapses */
+    /* Explicit alias collapses */
     CHECK(pm_emoji_lookup(0x1F923u) == g_joy);      /* 🤣 -> 😂 */
+    CHECK(pm_emoji_lookup(0x1F90Du) == g_heart);    /* 🤍 -> ❤️ */
+    CHECK(pm_emoji_lookup(0x1FA77u) == g_heart);    /* 🩷 -> ❤️ */
     CHECK(pm_emoji_lookup(0x1F496u) == g_heart);    /* 💖 -> ❤️ */
     CHECK(pm_emoji_lookup(0x1F9E1u) == g_heart);    /* 🧡 -> ❤️ */
+    CHECK(pm_emoji_lookup(0x1F3C0u) == g_soccer);   /* 🏀 -> ⚽ */
+    CHECK(pm_emoji_lookup(0x1F648u) == g_monkey);   /* 🙈 -> 🐵 */
     CHECK(pm_emoji_lookup(0x270Fu)  == g_crayon);   /* ✏️ -> 🖍️ */
     CHECK(pm_emoji_lookup(0x26C4u)  == g_snowman);  /* ⛄ -> ☃️ */
-    CHECK(pm_emoji_lookup(0x1F3D4u) == pm_emoji_lookup(0x26F0u)); /* 🏔️ -> ⛰️ */
+    CHECK(pm_emoji_lookup(0x1F315u) == g_moonface); /* 🌕 -> 🌝 */
+    CHECK(pm_emoji_lookup(0x1F3C1u) == g_flag);     /* 🏁 -> 🚩 */
+    CHECK(pm_emoji_lookup(0x1F981u) == g_tiger);    /* 🦁 -> 🐯 */
+    CHECK(pm_emoji_lookup(0x1F339u) == pm_emoji_lookup(0x1F338u)); /* 🌹 -> 🌸 */
+    CHECK(pm_emoji_lookup(0x1F3D4u) == pm_emoji_lookup(0x26F0u));  /* 🏔️ -> ⛰️ */
 
-    /* Explicitly excluded flags & non-emoji codepoints */
-    CHECK(pm_emoji_lookup(0x1F3F4u) == -1); /* 🏴 excluded */
-    CHECK(pm_emoji_lookup(0x1F3F3u) == -1); /* 🏳️ excluded */
-    CHECK(pm_emoji_lookup(0x1F38Cu) == -1); /* 🎌 excluded */
+    /* Category fallbacks: unknown foods->🍔, flags->🚩, smileys->😐, nature->🌲, animals->🐶 */
+    CHECK(pm_emoji_lookup(0x1F35Eu) == g_burger);   /* 🍞 bread -> 🍔 */
+    CHECK(pm_emoji_lookup(0x1F33Du) == g_burger);   /* 🌽 corn -> 🍔 */
+    CHECK(pm_emoji_lookup(0x1F336u) == g_burger);   /* 🌶️ hot pepper -> 🍔 */
+    CHECK(pm_emoji_lookup(0x1F950u) == g_burger);   /* 🥐 croissant -> 🍔 */
+    CHECK(pm_emoji_lookup(0x1FAD0u) == g_burger);   /* 🫐 blueberries -> 🍔 */
+    CHECK(pm_emoji_lookup(0x1F3F4u) == g_flag);     /* 🏴 black flag -> 🚩 */
+    CHECK(pm_emoji_lookup(0x1F3F3u) == g_flag);     /* 🏳️ white flag -> 🚩 */
+    CHECK(pm_emoji_lookup(0x1F38Cu) == g_flag);     /* 🎌 crossed flags -> 🚩 */
+    CHECK(pm_emoji_lookup(0x1F1FAu) == g_flag);     /* 🇺 RI U (US flag) -> 🚩 */
+    CHECK(pm_emoji_is_regional_indicator(0x1F1FAu));
+    CHECK(pm_emoji_is_regional_indicator(0x1F1F8u));
+    CHECK(!pm_emoji_is_regional_indicator(0x1F6A9u));
+    CHECK(pm_emoji_lookup(0x1F920u) == g_neutral);  /* 🤠 cowboy -> 😐 */
+    CHECK(pm_emoji_lookup(0x1F9D0u) == g_neutral);  /* 🧐 monocle -> 😐 */
+    CHECK(pm_emoji_lookup(0x1FAE8u) == g_neutral);  /* 🫨 shaking face -> 😐 */
+    CHECK(pm_emoji_lookup(0x1F331u) == g_tree);     /* 🌱 seedling -> 🌲 */
+    CHECK(pm_emoji_lookup(0x1F33Fu) == g_tree);     /* 🌿 herb -> 🌲 */
+    CHECK(pm_emoji_lookup(0x1FAB4u) == g_tree);     /* 🪴 potted plant -> 🌲 */
+    CHECK(pm_emoji_lookup(0x1F490u) == g_tree);     /* 💐 bouquet -> 🌲 */
+    CHECK(pm_emoji_lookup(0x1F433u) == g_dog);      /* 🐳 whale -> 🐶 */
+    CHECK(pm_emoji_lookup(0x1F419u) == g_dog);      /* 🐙 octopus -> 🐶 */
+    CHECK(pm_emoji_lookup(0x1F984u) == g_dog);      /* 🦄 unicorn -> 🐶 */
+    CHECK(pm_emoji_lookup(0x1F418u) == g_dog);      /* 🐘 elephant -> 🐶 */
+
+    /* Explicitly excluded non-category glyphs & non-emoji codepoints */
+    CHECK(pm_emoji_lookup(0x1F9E0u) == -1); /* 🧠 brain removed */
+    CHECK(pm_emoji_lookup(0x26F3u)  == -1); /* ⛳ golf flag removed */
+    CHECK(pm_emoji_lookup(0x1F3A8u) == -1); /* 🎨 palette removed */
     CHECK(pm_emoji_lookup('A') == -1);
     CHECK(pm_emoji_lookup(0x0000u) == -1);
 
-    /* Modifiers silently stripped */
+    /* Modifiers & flag tags silently stripped */
     CHECK(pm_emoji_is_ignorable_modifier(0xFE0Eu));
     CHECK(pm_emoji_is_ignorable_modifier(0xFE0Fu));
     CHECK(pm_emoji_is_ignorable_modifier(0x1F3FBu));
     CHECK(pm_emoji_is_ignorable_modifier(0x1F3FFu));
+    CHECK(pm_emoji_is_ignorable_modifier(0xE0067u));
     CHECK(!pm_emoji_is_ignorable_modifier(0x1F600u));
 
     /* Every single glyph has non-empty pixels and valid 7-bit-clean InkHUD escape token round-trip */
@@ -340,7 +387,7 @@ static void test_emoji_atlas_and_op_text(void) {
                 if (pm_emoji_get_pixel((uint8_t)g, x, y)) px_count++;
             }
         }
-        CHECK(px_count >= 12u && px_count <= 140u);
+        CHECK(px_count >= 16u && px_count <= 248u);
     }
     CHECK(pm_emoji_decode_token(0x1Eu, 0x20u) == -1);
     CHECK(pm_emoji_decode_token('A', '0') == -1);
@@ -407,7 +454,11 @@ static void test_emoji_atlas_and_op_text(void) {
     CHECK(ink_px > 120u);
     write_canvas_pbm("out_emoji_text.pbm", &g_canvas);
 
-    printf("[PASS] Emoji atlas (190 glyphs + 71 aliases = 261) & OP_TEXT inline render (ink=%u px)\n", ink_px);
+    printf("[PASS] Emoji atlas (%u glyphs + %u aliases = %u) & OP_TEXT inline render (ink=%u px)\n",
+           (unsigned)pm_emoji_glyph_count(),
+           (unsigned)pm_emoji_alias_count(),
+           (unsigned)(pm_emoji_glyph_count() + pm_emoji_alias_count()),
+           ink_px);
 }
 
 int main(void) {

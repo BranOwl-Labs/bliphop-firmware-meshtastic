@@ -36,7 +36,8 @@ int InkHUD::BatteryIconApplet::onPowerStatusUpdate(const meshtastic::Status *sta
     // Round to nearest 10% with +/-2% hysteresis (requires >=7% drift from displayed bucket)
     // so ADC noise bouncing 44% <-> 45% does not trigger repeated e-ink refreshes.
     uint8_t newSocRounded = this->socRounded;
-    if (!this->socInitialized || abs(rawSoc - (int16_t)this->socRounded) >= 7) {
+    const int16_t delta = rawSoc - (int16_t)this->socRounded;
+    if (!this->socInitialized || delta >= 7 || delta <= -7) {
         newSocRounded = (uint8_t)(((rawSoc + 5) / 10) * 10);
         if (newSocRounded > 100u) newSocRounded = 100u;
     }
@@ -98,7 +99,7 @@ void InkHUD::BatteryIconApplet::onRender(bool full)
     hatchRegion(sliceL, sliceT, sliceW, sliceH, 2, BLACK);
     drawRect(sliceL, sliceT, sliceW, sliceH, BLACK);
 
-    // Draw crisp charging '+' badge with white halo when USB-C is charging
+    // Draw crisp charging '+' badge with white halo when charging
     if (isCharging && bodyW >= 9 && bodyH >= 7) {
         const int16_t cx = bodyL + (bodyW / 2);
         const int16_t cy = bodyT + (bodyH / 2);

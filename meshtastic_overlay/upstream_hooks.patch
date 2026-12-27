@@ -1,5 +1,5 @@
 diff --git a/src/Power.cpp b/src/Power.cpp
-index ef1143d..6775503 100644
+index ef1143d..ff96af2 100644
 --- a/src/Power.cpp
 +++ b/src/Power.cpp
 @@ -14,6 +14,7 @@
@@ -10,13 +10,15 @@ index ef1143d..6775503 100644
  #include "MessageStore.h"
  #include "NodeDB.h"
  #include "PowerFSM.h"
-@@ -908,6 +909,9 @@ void Power::readPowerStatus()
+@@ -908,6 +909,11 @@ void Power::readPowerStatus()
          lastLogTime = millis();
      }
      newStatus.notifyObservers(&powerStatus2);
++#if !defined(ARCH_PORTDUINO)
 +    if (hasBattery == OptTrue) {
 +        updateBatteryLevel(powerStatus2.getBatteryChargePercent());
 +    }
++#endif
  #ifdef DEBUG_HEAP
      if (lastheap != memGet.getFreeHeap()) {
          // Use stack-allocated buffer to avoid heap allocations in monitoring code
@@ -113,21 +115,23 @@ index 9681833..36dc7f8 100644
          packetPool.release(p);
          return;
 diff --git a/src/mesh/SX126xInterface.cpp b/src/mesh/SX126xInterface.cpp
-index 073b87f..0b01258 100644
+index 073b87f..793eb5d 100644
 --- a/src/mesh/SX126xInterface.cpp
 +++ b/src/mesh/SX126xInterface.cpp
-@@ -253,6 +253,10 @@ template <typename T> bool SX126xInterface<T>::reconfigure()
+@@ -253,6 +253,12 @@ template <typename T> bool SX126xInterface<T>::reconfigure()
          LOG_ERROR("SX126X setOutputPower %s%d", radioLibErr, err);
      assert(err == RADIOLIB_ERR_NONE);
  
 +    // Re-apply RX boosted gain and undocumented 0x8B5 RX sensitivity patch after standby/reconfigure
 +    lora.setRxBoostedGainMode(config.lora.sx126x_rx_boosted_gain);
-+    module.SPIsetRegValue(0x8B5, 0x01, 0, 0);
++    if (module.SPIsetRegValue(0x8B5, 0x01, 0, 0) != RADIOLIB_ERR_NONE) {
++        LOG_WARN("SX126x reconfigure: failed to re-apply 0x8B5 RX sensitivity patch");
++    }
 +
      startReceive(); // restart receiving
  
      return RADIOLIB_ERR_NONE;
-@@ -403,11 +407,19 @@ template <typename T> bool SX126xInterface<T>::sleep()
+@@ -403,11 +409,19 @@ template <typename T> bool SX126xInterface<T>::sleep()
      return true;
  }
  
@@ -178,11 +182,133 @@ index 64e90c9..6a92de8 100644
  #if !MESHTASTIC_EXCLUDE_TRACEROUTE
      traceRouteModule = new TraceRouteModule();
  #endif
+diff --git a/src/nimble/NimbleBluetooth.cpp b/src/nimble/NimbleBluetooth.cpp
+index d4cb1d9..afdc399 100644
+--- a/src/nimble/NimbleBluetooth.cpp
++++ b/src/nimble/NimbleBluetooth.cpp
+@@ -408,6 +408,14 @@ static BluetoothPhoneAPI *bluetoothPhoneAPI;
+ 
+ // Last ToRadio value received from the phone
+ static uint8_t lastToRadio[MAX_TO_FROM_RADIO_SIZE];
++static size_t lastToRadioLen = 0;
++static uint32_t lastToRadioMs = 0;
++static constexpr uint32_t kToRadioDupWindowMs = 250UL;
++
++static uint8_t lastBasWritten = 255u;
++static std::atomic<uint8_t> lastBasNotified{255u};
++static uint32_t lastBasNotifyMs = 0u;
++static constexpr uint32_t kBasMinNotifyIntervalMs = 5UL * 60UL * 1000UL; // Max 1 BLE notify per 5 min
+ 
+ class NimbleBluetoothToRadioCallback : public NimBLECharacteristicCallbacks
+ {
+@@ -429,12 +437,25 @@ class NimbleBluetoothToRadioCallback : public NimBLECharacteristicCallbacks
+ #endif
+ 
+         auto val = pCharacteristic->getValue();
+-
+-        if (memcmp(lastToRadio, val.data(), val.length()) != 0) {
++        const uint32_t now = millis();
++        const bool isDup = (val.length() == lastToRadioLen) &&
++                           (val.length() <= sizeof(lastToRadio)) &&
++                           (lastToRadioMs != 0u) &&
++                           ((uint32_t)(now - lastToRadioMs) < kToRadioDupWindowMs) &&
++                           (memcmp(lastToRadio, val.data(), val.length()) == 0);
++
++        if (!isDup) {
+             if (bluetoothPhoneAPI->fromPhoneQueueSize < NIMBLE_BLUETOOTH_FROM_PHONE_QUEUE_SIZE) {
+                 // Note: the comparison above is safe without a mutex because we are the only method that *increases*
+                 // fromPhoneQueueSize. (It's okay if fromPhoneQueueSize *decreases* in the main task meanwhile.)
+-                memcpy(lastToRadio, val.data(), val.length());
++                if (val.length() <= sizeof(lastToRadio)) {
++                    memcpy(lastToRadio, val.data(), val.length());
++                    lastToRadioLen = val.length();
++                    lastToRadioMs = now ? now : 1u;
++                } else {
++                    lastToRadioLen = 0;
++                    lastToRadioMs = 0;
++                }
+ 
+                 { // scope for fromPhoneMutex mutex
+                     // Append to fromPhoneQueue, protected by fromPhoneMutex. Hold the mutex as briefly as possible.
+@@ -724,6 +745,9 @@ class NimbleBluetoothServerCallback : public NimBLEServerCallbacks
+ 
+         // Clear the last ToRadio packet buffer to avoid rejecting first packet from new connection
+         memset(lastToRadio, 0, sizeof(lastToRadio));
++        lastToRadioLen = 0;
++        lastToRadioMs = 0;
++        lastBasNotified.store(255u);
+ 
+         nimbleBluetoothConnHandle = BLE_HS_CONN_HANDLE_NONE; // BLE_HS_CONN_HANDLE_NONE means "no connection"
+ 
+@@ -916,6 +940,12 @@ void NimbleBluetooth::setupService()
+     batteryLevelDescriptor->setFormat(NimBLE2904::FORMAT_UINT8);
+     batteryLevelDescriptor->setNamespace(1);
+     batteryLevelDescriptor->setUnit(0x27ad);
++    if (powerStatus && powerStatus->getHasBattery()) {
++        uint8_t pct = (uint8_t)powerStatus->getBatteryChargePercent();
++        if (pct > 100u) pct = 100u;
++        BatteryCharacteristic->setValue(&pct, 1);
++        lastBasWritten = pct;
++    }
+ 
+     batteryService->start();
+ }
+@@ -958,15 +988,39 @@ void NimbleBluetooth::startAdvertising()
+ #endif
+ }
+ 
+-/// Given a level between 0-100, update the BLE attribute
++/// Given a level between 0-100, update the BLE attribute & rate-limited notify
+ void updateBatteryLevel(uint8_t level)
+ {
+-    if ((config.bluetooth.enabled == true) && bleServer && nimbleBluetooth->isConnected()) {
++    if (!config.bluetooth.enabled || !bleServer || !BatteryCharacteristic) {
++        return;
++    }
++    if (level > 100u) level = 100u;
++
++    if (level != lastBasWritten) {
+         BatteryCharacteristic->setValue(&level, 1);
++        lastBasWritten = level;
++    }
++
++    if (!nimbleBluetooth || !nimbleBluetooth->isConnected()) {
++        return;
++    }
++    const uint32_t now = millis();
++    const uint8_t prevNotified = lastBasNotified.load();
++    const bool firstValid = (prevNotified == 255u) || (prevNotified == 0u && level > 0u);
++    const uint8_t diff = (level >= prevNotified) ? (uint8_t)(level - prevNotified) : (uint8_t)(prevNotified - level);
++    const bool meaningfulDelta = (diff >= 2u) || (level <= 15u && diff >= 1u);
++    const bool intervalElapsed = (lastBasNotifyMs == 0u) || ((uint32_t)(now - lastBasNotifyMs) >= kBasMinNotifyIntervalMs);
++
++    if (firstValid || (meaningfulDelta && intervalElapsed)) {
+ #ifdef NIMBLE_TWO
+-        BatteryCharacteristic->notify(&level, 1, BLE_HS_CONN_HANDLE_NONE);
++        if (BatteryCharacteristic->notify(&level, 1, BLE_HS_CONN_HANDLE_NONE)) {
++            lastBasNotified.store(level);
++            lastBasNotifyMs = now ? now : 1u;
++        }
+ #else
+         BatteryCharacteristic->notify();
++        lastBasNotified.store(level);
++        lastBasNotifyMs = now ? now : 1u;
+ #endif
+     }
+ }
 diff --git a/src/platform/nrf52/NRF52Bluetooth.cpp b/src/platform/nrf52/NRF52Bluetooth.cpp
-index 52e45cc..81fa34d 100644
+index 52e45cc..2464bd2 100644
 --- a/src/platform/nrf52/NRF52Bluetooth.cpp
 +++ b/src/platform/nrf52/NRF52Bluetooth.cpp
-@@ -31,9 +31,16 @@ static uint8_t toRadioBytes[meshtastic_ToRadio_size];
+@@ -7,6 +7,7 @@
+ #include "main.h"
+ #include "mesh/PhoneAPI.h"
+ #include "mesh/mesh-pb-constants.h"
++#include <atomic>
+ #include <bluefruit.h>
+ #include <utility/bonding.h>
+ static BLEService meshBleService = BLEService(BLEUuid(MESH_SERVICE_UUID_16));
+@@ -31,9 +32,17 @@ static uint8_t toRadioBytes[meshtastic_ToRadio_size];
  
  // Last ToRadio value received from the phone
  static uint8_t lastToRadio[MAX_TO_FROM_RADIO_SIZE];
@@ -192,39 +318,41 @@ index 52e45cc..81fa34d 100644
  
  static uint16_t connectionHandle;
  static bool passkeyShowing;
++static bool bleBasInitialized = false;
 +static uint8_t lastBasWritten = 255u;
-+static uint8_t lastBasNotified = 255u;
++static std::atomic<uint8_t> lastBasNotified{255u};
 +static uint32_t lastBasNotifyMs = 0u;
 +static constexpr uint32_t kBasMinNotifyIntervalMs = 5UL * 60UL * 1000UL; // Max 1 BLE notify per 5 min
  
  class BluetoothPhoneAPI : public PhoneAPI
  {
-@@ -66,6 +73,15 @@ void onConnect(uint16_t conn_handle)
+@@ -66,6 +75,15 @@ void onConnect(uint16_t conn_handle)
      connection->getPeerName(central_name, sizeof(central_name));
      LOG_INFO("BLE Connected to %s", central_name);
  
 +    // Seed BLE Battery Service (0x2A19) immediately so Android Connected Devices doesn't cache 0%
-+    if (powerStatus && powerStatus->getHasBattery() == 1) {
++    lastBasNotified.store(255u); // Allow one initial notify once central subscribes to BAS
++    if (bleBasInitialized && powerStatus && powerStatus->getHasBattery()) {
 +        uint8_t pct = (uint8_t)powerStatus->getBatteryChargePercent();
 +        if (pct > 100u) pct = 100u;
 +        blebas.write(pct);
 +        lastBasWritten = pct;
-+        lastBasNotified = 255u; // Allow one initial notify if central subscribed before reading
 +    }
 +
      // Notify UI (or any other interested firmware components)
      meshtastic::BluetoothStatus newStatus(meshtastic::BluetoothStatus::ConnectionState::CONNECTED);
      bluetoothStatus->updateStatus(&newStatus);
-@@ -84,6 +100,8 @@ void onDisconnect(uint16_t conn_handle, uint8_t reason)
+@@ -84,6 +102,9 @@ void onDisconnect(uint16_t conn_handle, uint8_t reason)
  
      // Clear the last ToRadio packet buffer to avoid rejecting first packet from new connection
      memset(lastToRadio, 0, sizeof(lastToRadio));
 +    lastToRadioLen = 0;
 +    lastToRadioMs = 0;
++    lastBasNotified.store(255u);
  
      // Notify UI (or any other interested firmware components)
      meshtastic::BluetoothStatus newStatus(meshtastic::BluetoothStatus::ConnectionState::DISCONNECTED);
-@@ -170,9 +188,19 @@ void onFromRadioAuthorize(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_e
+@@ -170,9 +191,22 @@ void onFromRadioAuthorize(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_e
  void onToRadioWrite(uint16_t conn_hdl, BLECharacteristic *chr, uint8_t *data, uint16_t len)
  {
      LOG_INFO("toRadioWriteCb data %p, len %u", data, len);
@@ -242,11 +370,14 @@ index 52e45cc..81fa34d 100644
 +            memcpy(lastToRadio, data, len);
 +            lastToRadioLen = len;
 +            lastToRadioMs = now ? now : 1u;
++        } else {
++            lastToRadioLen = 0;
++            lastToRadioMs = 0;
 +        }
          bluetoothPhoneAPI->handleToRadio(data, len);
      } else {
          LOG_DEBUG("Drop dup ToRadio packet we just saw");
-@@ -332,10 +360,18 @@ void NRF52Bluetooth::setup()
+@@ -332,10 +366,19 @@ void NRF52Bluetooth::setup()
      bledis.setModel(optstr(HW_VERSION));
      bledis.setFirmwareRev(optstr(APP_VERSION));
      bledis.begin();
@@ -255,7 +386,8 @@ index 52e45cc..81fa34d 100644
      LOG_INFO("Init the Battery Service");
      blebas.begin();
 -    blebas.write(0); // Unknown battery level for now
-+    if (powerStatus && powerStatus->getHasBattery() == 1) {
++    bleBasInitialized = true;
++    if (powerStatus && powerStatus->getHasBattery()) {
 +        uint8_t pct = (uint8_t)powerStatus->getBatteryChargePercent();
 +        if (pct > 100u) pct = 100u;
 +        blebas.write(pct);
@@ -267,7 +399,7 @@ index 52e45cc..81fa34d 100644
      // Setup the Heart Rate Monitor service using
      // BLEService and BLECharacteristic classes
      LOG_INFO("Init the Mesh bluetooth service");
-@@ -352,10 +388,34 @@ void NRF52Bluetooth::resumeAdvertising()
+@@ -352,10 +395,39 @@ void NRF52Bluetooth::resumeAdvertising()
      Bluefruit.Advertising.setFastTimeout(30);   // number of seconds in fast mode
      Bluefruit.Advertising.start(0);
  }
@@ -276,6 +408,9 @@ index 52e45cc..81fa34d 100644
  void updateBatteryLevel(uint8_t level)
  {
 -    blebas.write(level);
++    if (!bleBasInitialized) {
++        return;
++    }
 +    if (level > 100u) level = 100u;
 +
 +    // Updating the local GATT attribute in RAM costs zero radio power; keep it fresh for next connect.
@@ -291,15 +426,17 @@ index 52e45cc..81fa34d 100644
 +        return;
 +    }
 +    const uint32_t now = millis();
-+    const bool first_valid = (lastBasNotified == 255u) || (lastBasNotified == 0u && level > 0u);
-+    const uint8_t diff = (level >= lastBasNotified) ? (uint8_t)(level - lastBasNotified) : (uint8_t)(lastBasNotified - level);
++    const uint8_t prev_notified = lastBasNotified.load();
++    const bool first_valid = (prev_notified == 255u) || (prev_notified == 0u && level > 0u);
++    const uint8_t diff = (level >= prev_notified) ? (uint8_t)(level - prev_notified) : (uint8_t)(prev_notified - level);
 +    const bool meaningful_delta = (diff >= 2u) || (level <= 15u && diff >= 1u);
 +    const bool interval_elapsed = (lastBasNotifyMs == 0u) || ((uint32_t)(now - lastBasNotifyMs) >= kBasMinNotifyIntervalMs);
 +
 +    if (first_valid || (meaningful_delta && interval_elapsed)) {
-+        blebas.notify(connectionHandle, level);
-+        lastBasNotified = level;
-+        lastBasNotifyMs = now ? now : 1u;
++        if (blebas.notify(connectionHandle, level)) {
++            lastBasNotified.store(level);
++            lastBasNotifyMs = now ? now : 1u;
++        }
 +    }
  }
  void NRF52Bluetooth::clearBonds()

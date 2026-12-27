@@ -1,40 +1,43 @@
 # Meshtastic Stock Firmware Modification Log
 
-> **Upstream Base:** `meshtastic/firmware` `v2.7.26.54e0d8d` (`firmware/.meshtastic-upstream`)
-> **Snapshot Diffstat:** `17` stock files modified + `6` standalone overlay C++ files + `lib/bliphop_core/` C99 library
-> **Related Docs:** [PORTING_AND_HAZARDS.md](./PORTING_AND_HAZARDS.md) Â· [README.md](./README.md) Â· [docs/features/custom_firmware.md](../../docs/features/custom_firmware.md)
+> **Upstream Base:** `meshtastic/firmware` `v2.7.26.54e0d8d` (`.meshtastic-upstream`)
+> **Snapshot Diffstat:** `21` stock files modified (`+1,297 / -505`) + `6` standalone overlay C++ files + `lib/bliphop_core/` C99 library
+> **Related Docs:** [README.md](README.md) · [PORTING_AND_HAZARDS.md](PORTING_AND_HAZARDS.md)
 
-This log tracks every modification made to stock Meshtastic firmware, why it exists, whether it is automatically applied by [`tools/install_into_meshtastic.ps1`](./tools/install_into_meshtastic.ps1) or requires manual re-application when rebasing onto a newer Meshtastic release, and which changes are candidates for upstreaming to `meshtastic/firmware`.
+This document is the single source of truth for every modification made to stock Meshtastic firmware, how it is stored and applied by [`tools/apply_overlay.py`](tools/apply_overlay.py), and which changes are clean upstream PR candidates for `meshtastic/firmware`.
+
+**Sections:** [1. Storage, Rebase & Upstream Matrix](#1-storage-rebase--upstream-matrix) · [2. File-by-File Breakdown](#2-detailed-file-by-file-breakdown) · [3. Chronological Changelog](#3-chronological-changelog) · [4. Upstream Parity & PR Assessment](#4-upstream-parity--pr-assessment-vs-develop-566e23b) · [5. Upstream Rebase Checklist](#5-upstream-rebase-checklist)
 
 ---
 
-## 1. Storage & Rebase Matrix
+## 1. Storage, Rebase & Upstream Matrix
 
-Files fall into three buckets:
+Files fall into three storage buckets:
 
-- **Overlay-mirrored (`meshtastic_overlay/`):** Authoritative copy lives inside this repo and is copied over `firmware/.meshtastic-upstream` by `tools/install_into_meshtastic.ps1`.
-- **Upstream-only patch (`.meshtastic-upstream`):** Small targeted edits directly inside the upstream clone; **must be re-applied (or `git cherry-pick`ed)** when upgrading the upstream checkout.
+- **Upstream-only patch (`meshtastic_overlay/upstream_hooks.patch`):** Small targeted edits applied idempotently to `.meshtastic-upstream` by `tools/apply_overlay.py`; refresh when bumping `UPSTREAM_MESHTASTIC_COMMIT`.
+- **Overlay-mirrored (`meshtastic_overlay/`):** Authoritative file copy lives in this repo and is copied over `.meshtastic-upstream` by `tools/apply_overlay.py`.
 - **Standalone (`lib/bliphop_core/` & new modules/applets):** Zero upstream merge conflicts.
 
-| # | Upstream Path | Category | Storage Mode | Targets Affected | Diff Size |
+| # | Upstream Path | Category | Storage Mode | Upstream PR Status | Diff (`+ / -`) |
 | :-: | :--- | :--- | :--- | :--- | :---: |
-| 1 | `src/platform/nrf52/NRF52Bluetooth.cpp` | Stock bug fix | **Upstream-only patch** | All `nRF52840` (MeshPocket, T1000-E) | `+68 / -4` |
-| 2 | `src/Power.cpp` | Stock bug fix | **Upstream-only patch** | All boards | `+4 / -0` |
-| 3 | `src/modules/Modules.cpp` | Core wiring | **Upstream-only patch** | All boards (`#ifdef` gated) | `+12 / -0` |
-| 4 | `src/mesh/Router.cpp` | Core wiring | **Upstream-only patch** | MeshPocket (`#ifdef USE_PICTOMESH`) | `+17 / -0` |
-| 5 | `src/mesh/RadioLibInterface.{h,cpp}` | Burst hop helper | **Upstream-only patch** | MeshPocket (`#ifdef USE_PICTOMESH`) | `+21 / -0` |
-| 6 | `src/mesh/SX126xInterface.cpp` | Burst hop guard & `0x8B5` | **Upstream-only patch** | SX126x boards (`#ifdef USE_PICTOMESH`) | `+13 / -1` |
-| 7 | `variants/nrf52840/heltec_mesh_pocket/platformio.ini` | Core wiring | **Upstream-only patch** | MeshPocket 5000 & 10000 | `+2 / -0` |
-| 8 | `variants/nrf52840/heltec_mesh_pocket/nicheGraphics.h` | Core wiring | **Upstream-only patch** | MeshPocket InkHUD | `+6 / -0` |
-| 9 | `userPrefs.jsonc` | Branding | **Overlay-mirrored** (`userPrefs.pictomesh.json`) | MeshPocket (merged by script) | `+5 / -5` |
-| 10 | `src/graphics/niche/InkHUD/Applets/Bases/Map/MapApplet.{h,cpp}` | InkHUD upgrade | **Overlay-mirrored** | MeshPocket InkHUD | `+693 / -487` |
-| 11 | `src/graphics/niche/InkHUD/Applets/User/Positions/PositionsApplet.{h,cpp}` | InkHUD power/UX | **Overlay-mirrored** | MeshPocket InkHUD | `+11 / -2` |
-| 12 | `src/graphics/niche/InkHUD/Applets/System/BatteryIcon/BatteryIconApplet.{h,cpp}` | InkHUD power/UX | **Overlay-mirrored** | MeshPocket InkHUD | `+33 / -2` |
-| 13 | `src/graphics/niche/InkHUD/Applets/System/Logo/LogoApplet.cpp` | Branding | **Overlay-mirrored** | MeshPocket InkHUD | `+42 / -16` |
-| 14 | `src/graphics/niche/InkHUD/AppletFont.cpp` | InkHUD inline emojis | **Overlay-mirrored** | MeshPocket InkHUD (`#ifdef USE_PICTOMESH`) | `+25 / -0` |
-| 15 | `src/graphics/niche/InkHUD/Applet.{h,cpp}` | InkHUD inline emojis | **Overlay-mirrored** | MeshPocket InkHUD (`#ifdef USE_PICTOMESH`) | `+152 / -8` |
+| 1 | `src/platform/nrf52/NRF52Bluetooth.cpp` | BLE BAS & `ToRadio` fix | **Upstream patch** | **PR candidate** (rebase on `develop`) | `+78 / -6` |
+| 2 | `src/nimble/NimbleBluetooth.cpp` | BLE BAS & `ToRadio` fix (ESP32) | **Upstream patch** | **PR candidate** (`ToRadio` + throttle; rebase on `develop`) | `+60 / -6` |
+| 3 | `src/Power.cpp` | Push battery `%` to BLE | **Upstream patch** | **Already upstream** (drop on next pin bump) | `+6 / -0` |
+| 4 | `src/graphics/niche/InkHUD/Applets/System/BatteryIcon/BatteryIconApplet.{h,cpp}` | Hysteresis + `+` charging icon | **Overlay-mirrored** | **Ready** (0 conflicts on `develop`) | `+31 / -11` |
+| 5 | `src/graphics/niche/InkHUD/Applets/User/Positions/PositionsApplet.{h,cpp}` | `60 s` map refresh cooldown | **Overlay-mirrored** | **Ready** (0 conflicts on `develop`) | `+12 / -3` |
+| 6 | `src/mesh/SX126xInterface.cpp` | `reconfigure()` `0x8B5` + burst guard | **Upstream patch** | **Already upstream** (`0x8B5`); burst guard BlipHop-only | `+15 / -1` |
+| 7 | `src/graphics/niche/InkHUD/AppletFont.cpp` | Inline `16×16` emojis | **Overlay-mirrored** | **Feature PR** (decouple `pm_emoji`; 0 conflicts) | `+45 / -0` |
+| 8 | `src/graphics/niche/InkHUD/Applet.{h,cpp}` | Inline `16×16` emojis | **Overlay-mirrored** | **Feature PR** (decouple `pm_emoji`; `NodeInfoLite` API update) | `+200 / -6` |
+| 9 | `src/graphics/niche/InkHUD/Applets/Bases/Map/MapApplet.{h,cpp}` | Map overhaul + vector basemap | **Overlay-mirrored** | **Needs merge** with upstream SD maps & waypoints | `+782 / -441` |
+| 10 | `src/modules/Modules.cpp` | Module instantiation | **Upstream patch** | BlipHop only (`#ifdef` gated) | `+12 / -0` |
+| 11 | `src/mesh/Router.cpp` | Airspace survey + burst TX gate | **Upstream patch** | BlipHop only (`#ifdef` gated) | `+17 / -0` |
+| 12 | `src/mesh/RadioLibInterface.{h,cpp}` | Burst RSSI sniff & queue flush | **Upstream patch** | BlipHop only | `+21 / -0` |
+| 13 | `variants/nrf52840/heltec_mesh_pocket/platformio.ini` | `-D USE_PICTOMESH` | **Upstream patch** | BlipHop only | `+2 / -0` |
+| 14 | `variants/nrf52840/heltec_mesh_pocket/nicheGraphics.h` | Register `PictoMeshApplet` | **Upstream patch** | BlipHop only (`#ifdef` gated) | `+6 / -0` |
+| 15 | `userPrefs.jsonc` | OEM branding prefs | **Overlay-mirrored** | BlipHop only | `+5 / -5` |
+| 16 | `src/graphics/niche/InkHUD/Applets/System/Logo/LogoApplet.cpp` | OEM logo on shutdown too | **Overlay-mirrored** | BlipHop only | `+31 / -27` |
 
-*(Count totals `17` stock files when `.h` and `.cpp` pairs are counted individually.)*
+*(Rows 1–16 represent **`21` individual stock files** when `.h`/`.cpp` pairs are counted separately.)*
 
 ---
 
@@ -44,164 +47,182 @@ Files fall into three buckets:
 
 These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all users even without BlipHop enabled.
 
-#### 1. `src/platform/nrf52/NRF52Bluetooth.cpp`
-- **Issue 1 â€” Android Connected Devices widget permanently shows `"0% battery remaining"`:**
-  - *Stock behavior:* `blebas.begin()` initialized BLE Battery Service (`0x2A19`) to `0%`, and `NRF52Bluetooth::sendBatteryLevel()` only called `blebas.write()` (never `blebas.notify()`).
+#### 1. `src/platform/nrf52/NRF52Bluetooth.cpp` & `src/nimble/NimbleBluetooth.cpp`
+- **Issue 1 — Android Connected Devices permanently shows `"0% battery remaining"`:**
+  - *Stock behavior:* nRF52 initialized BLE Battery Service (`0x2A19`) to `0%` and `updateBatteryLevel()` only called `blebas.write()` (never `blebas.notify()`). ESP32 (`NimbleBluetooth.cpp`) did not seed the initial GATT value before connecting and sent unthrottled notifications on every call.
   - *Modification:*
-    - Seeds `blebas.write(pct)` immediately at `onConnect()` (and on first valid `Power` reading) so Android reads the real battery percentage upon connecting.
-    - Tracks `lastBasWritten`, `lastBasNotified`, and `lastBasNotifyMs`.
-    - When disconnected: updates local GATT RAM via `blebas.write()` only (`0 mA` radio cost).
-    - When connected: calls `blebas.notify(connectionHandle, pct)` at most **once every 5 minutes** (`kBasMinNotifyIntervalMs = 300000`) and only when the charge changes by **`>= 2%`** (or **`>= 1%`** when battery is **`<= 15%`**).
-- **Issue 2 â€” Silent BLE `ToRadio` duplicate / prefix packet drops:**
-  - *Stock behavior:* `onToRadioWrite()` ran `memcmp(lastToRadio, data, len)` without checking `len == lastToRadioLen` or elapsed time. Any shorter packet matching the leading bytes of the previous write, or any identical consecutive heartbeat/RPC sent seconds later, was silently discarded.
-  - *Modification:* Added `lastToRadioLen` and `lastToRadioMs` (cleared on `onDisconnect()`). Only treats a write as a BLE stack duplicate when `len == lastToRadioLen`, bytes match, and `(millis() - lastToRadioMs) < 250 ms` (`kToRadioDupWindowMs`).
+    - Seeds GATT `0x2A19` immediately at BLE setup/connect with the real battery percentage (`bleBasInitialized` guard on nRF52).
+    - Keeps local GATT RAM fresh when disconnected (`0 mA` radio cost).
+    - While connected, sends rate-limited notifications at most **once per 5 minutes** (`kBasMinNotifyIntervalMs = 300000`) when charge changes by **`>= 2%`** (or **`>= 1%`** when `<= 15%`), resetting `lastBasNotified` on connect/disconnect and verifying notify return status (`std::atomic<uint8_t>` + `NIMBLE_TWO`/v1 handling on ESP32).
+- **Issue 2 — Silent BLE `ToRadio` duplicate / prefix packet drops:**
+  - *Stock behavior:* Both `NRF52Bluetooth::onToRadioWrite()` and `NimbleBluetoothToRadioCallback::onWrite()` ran `memcmp(lastToRadio, data, len)` without checking `len == lastToRadioLen` or elapsed time, silently discarding consecutive identical packets or shorter prefix-matching writes.
+  - *Modification:* Added `lastToRadioLen` and `lastToRadioMs` (cleared on disconnect and on oversized writes). Only drops a write as a BLE duplicate when `len == lastToRadioLen`, bytes match, and `(millis() - lastToRadioMs) < 250 ms`.
 
 #### 2. `src/Power.cpp`
-- **Issue â€” GPS-less boards rarely or never push battery updates to BLE:**
+- **Issue — GPS-less boards rarely or never push battery updates to BLE:**
   - *Stock behavior:* `updateBatteryLevel()` was only triggered inside `MeshService::refreshLocalMeshNode()` (primarily driven by GPS/position refreshes).
-  - *Modification:* Included `BluetoothCommon.h` and added a 3-line hook at the end of `Power::readPowerStatus()` (immediately after `newStatus.notifyObservers(&powerStatus2)`):
+  - *Modification:* Included `BluetoothCommon.h` and added a `#if !defined(ARCH_PORTDUINO)`-guarded hook after `newStatus.notifyObservers(&powerStatus2)` in `Power::readPowerStatus()`:
     ```cpp
+    #if !defined(ARCH_PORTDUINO)
     if (hasBattery == OptTrue) {
         updateBatteryLevel(powerStatus2.getBatteryChargePercent());
     }
+    #endif
     ```
-    Reuses the existing periodic ADC sample with **zero extra ADC reads**; rate limiting is enforced inside `NRF52Bluetooth.cpp`.
+    Reuses the existing periodic ADC sample with **zero extra ADC reads**; rate limiting is enforced inside `NRF52Bluetooth.cpp` and `NimbleBluetooth.cpp`.
+
+#### 3. `src/mesh/SX126xInterface.cpp` *(5-line `reconfigure()` hunk is upstreamable)*
+- **Issue — Live `reconfigure()` silently drops RX sensitivity:**
+  - *Modification:* Re-applies `lora.setRxBoostedGainMode(config.lora.sx126x_rx_boosted_gain)` and undocumented register `0x8B5` bit 0 (with `LOG_WARN` on SPI error) inside `SX126xInterface::reconfigure()`.
+  - *(BlipHop-only hunk in the same file: `#ifdef USE_PICTOMESH` check in `resetAGC()` to avoid resetting AGC mid-burst.)*
 
 ---
 
 ### B. InkHUD Display, Power & Stability Upgrades (MeshPocket Overlay)
 
-#### 3. `src/graphics/niche/InkHUD/Applets/User/Positions/PositionsApplet.{h,cpp}`
-- **Problem:** In dense urban meshes (~80+ nodes), stock `PositionsApplet` called `requestAutoshow()` on incoming `POSITION` packets and redrew the e-ink display continuouslyâ€”draining battery via repeated e-ink boost-converter refreshes and hijacking the screen away from incoming BlipHop drawings or text messages.
-- **Modification:**
-  - Removed `requestAutoshow()` on routine background `POSITION` packets.
-  - Added a **`60 s` minimum refresh cooldown** (`lastMapRefreshMs`), only redrawing when the map is already foregrounded or when the local node itself moves **`> 50 m`**.
+#### 4. `src/graphics/niche/InkHUD/Applets/User/Positions/PositionsApplet.{h,cpp}`
+- **Problem:** In dense urban meshes (~80+ nodes), stock `PositionsApplet` called `requestAutoshow()` on incoming `POSITION` packets and continuously redrew the e-ink display.
+- **Modification:** Removed `requestAutoshow()` on routine background `POSITION` packets and added a **`60 s` minimum refresh cooldown** (`lastRefreshMs`), only redrawing when foregrounded or when the local node moves **`> 50 m`**.
 
-#### 4. `src/graphics/niche/InkHUD/Applets/System/BatteryIcon/BatteryIconApplet.{h,cpp}`
-- **Problem:** ADC noise near 5% bucket boundaries caused repeated unnecessary e-ink icon redraws, and the icon did not clearly indicate active USB-C charging.
-- **Modification:**
-  - Added **`Â±2%` hysteresis** (requires `>= 7%` drift from the currently displayed 10% bucket before redrawing).
-  - Added a crisp **`+` charging indicator** with a 1 px white halo when `isCharging` is true.
+#### 5. `src/graphics/niche/InkHUD/Applets/System/BatteryIcon/BatteryIconApplet.{h,cpp}`
+- **Problem:** ADC noise near 5% bucket boundaries caused repeated e-ink redraw flicker, and the icon did not clearly show USB-C charging.
+- **Modification:** Added **`±2%` hysteresis** (`>= 7%` signed delta from the displayed 10% bucket, avoiding Arduino `abs()` macro) and a crisp **`+` charging indicator** with a 1 px white halo.
 
-#### 5. `src/graphics/niche/InkHUD/Applets/Bases/Map/MapApplet.{h,cpp}`
-- **Problem:** Stock InkHUD map packed all heard nodes (including 200+ km multi-hop outliers) into a featureless `250 Ã— 122` bounding box, allocated 6 `std::vector`s on the C++ heap every render, contained `assert()` crash traps, and could divide by zero when `hop_limit == 0`.
+#### 6. `src/graphics/niche/InkHUD/Applets/Bases/Map/MapApplet.{h,cpp}`
+- **Problem:** Stock InkHUD map packed 200+ km multi-hop outliers into a `250 × 122` bounding box, allocated 6 `std::vector`s on the heap every render, contained `assert()` crash traps, and could divide by zero when `hop_limit == 0` or `width/height == 0`.
 - **Modification:**
-  - Outlier-proof `{ourNode} âˆª {local inliers}` viewport auto-scaling (ignoring far multi-hop outliers while tracking off-screen counts).
-  - Proximity clustering (numbered cluster badges), hop-weighted node markers, concentric radar distance rings, North arrow, and scale bar.
-  - Renders on-demand `<= 4 KB` `PMBM` v1 `DELTA8` vector basemaps (rivers, shorelines, highways) stored in LittleFS (`/pictomesh/basemap.pmbm`) via `bliphop_core/pm_basemap.c`.
-  - **Zero per-render heap allocations:** Replaced all 6 `std::vector` temporaries with fixed static `.bss` scratch arrays (`kMaxMapMarkers = 128`, `kMaxMapClusters = 64`).
-  - Removed `assert()` traps and guarded `hop_limit == 0` division.
+  - Outlier-proof `{ourNode} ∪ {local inliers}` viewport auto-scaling, proximity cluster badges, hop-weighted node markers, radar rings, North arrow, and scale bar.
+  - Renders on-demand `<= 4 KB` `PMBM` v1 `DELTA8` vector basemaps (`/prefs/pm_basemap.bin`, `#ifdef USE_PICTOMESH` guarded).
+  - **Zero per-render heap allocations:** Replaced all `std::vector` temporaries with a single shared `.bss` `MapScratch` union (`kMaxMapMarkers = 128`, `kMaxMapClusters = 64`), saving `2,176 B` RAM over separate arrays.
+  - Removed `assert()` traps, Arduino `max()`/`map()` macros, and guarded `hop_limit == 0` and `width/height == 0` divisions.
 
-#### 6. `src/graphics/niche/InkHUD/Applets/System/Logo/LogoApplet.cpp` & `userPrefs.jsonc`
-- **Problem:** Stock `LogoApplet` only rendered `USERPREFS_OEM_IMAGE_DATA` during the first `10 s` of boot, falling back to the stock Meshtastic logo on shutdown/reboot screens.
-- **Modification:**
-  - Set `USERPREFS_OEM_TEXT = "BlipHop"` and Signal Buddy `56 × 64` XBM bitmap in [`meshtastic_overlay/userPrefs.pictomesh.json`](./meshtastic_overlay/userPrefs.pictomesh.json).
-  - Updated `LogoApplet::onRender()` to render the Signal Buddy logo on **shutdown and reboot screens as well**, printing `"BlipHop"` on boot (`< 10 s` uptime) and `textTitle` (e.g., `"Shutting Down..."` or node short name like `owlB`) on shutdown.
+#### 7. `src/graphics/niche/InkHUD/AppletFont.cpp` & `Applet.{h,cpp}` (Inline `16×16` Monochrome Emojis)
+- **Problem:** Stock InkHUD maps every non-extended-ASCII UTF-8 character to `0x1A` (`SUB`), rendering emojis blank and falling back emoji short names to hex IDs.
+- **Modification (`#ifdef USE_PICTOMESH` guarded, zero heap allocation):**
+  - `AppletFont::decodeUTF8()` resolves UTF-8 scalars via `pm_emoji_lookup()` (**`200` unique `16×16` sprites + `86` explicit aliases + `5` Unicode category fallbacks** for unknown smileys, foods, flags, nature, and animals), collapses adjacent Regional Indicator country-flag pairs into a single `🚩`, strips `U+FE0E`/`U+FE0F`, skin-tone modifiers (`U+1F3FB..U+1F3FF`), and flag tags (`U+E0020..U+E007F`), and emits a **7-bit-clean, idempotent 2-byte escape token** (`0x1C..0x1F` + `0x30..0x6F`). Stock single-byte `0x1C..0x1F` remaps are guarded under `#ifndef USE_PICTOMESH` to prevent token-prefix collisions.
+  - `Applet::{measureTextWithEmojis, printTextWithEmojis, drawEmojiGlyph}` intercept `printAt()`, `getTextWidth()`, and `printWrapped()`, vertically centering `16×16` sprites, advancing wrapped emoji lines by `max(lineHeight(), PM_EMOJI_HEIGHT + 1)` so `fontSmall` never clips vertically, and blitting via `drawPixel(..., textcolor)` so rotation, crop, and inverted banners work automatically across all applets.
+  - `Applet::parseShortName()` guards empty parsed strings and renders emoji short names directly.
 
-#### 7. `src/graphics/niche/InkHUD/AppletFont.cpp` & `Applet.{h,cpp}` (Inline Monochrome Emojis)
-- **Problem:** Stock InkHUD maps every non-extended-ASCII UTF-8 character (including all emojis in regular Meshtastic messages, tapbacks, and node short names) to `0x1A` (`SUB`), causing emoji messages to render blank/garbled and emoji short names (e.g. `🖍️`) to fall back to the last 4 hex digits of the node ID.
-- **Modification (all `#ifdef USE_PICTOMESH` guarded, zero heap allocation):**
-  - `AppletFont::decodeUTF8()` looks up multi-byte UTF-8 scalars in `pm_emoji_lookup()` (`190` unique `12×12` sprites + `71` semantic aliases = **`261` recognized non-compound emojis**), silently drops `U+FE0E`/`U+FE0F` and Fitzpatrick skin-tone modifiers (`U+1F3FB..U+1F3FF`), and emits a **7-bit-clean, idempotent 2-byte escape token** (`0x1C..0x1F` + `0x30..0x6F`) that never collides with NUL, spaces, newlines, `0x1A` (`SUB`), or extended ASCII—surviving double `parse()` calls (e.g. `NotificationApplet`).
-  - `Applet::{measureTextWithEmojis, printTextWithEmojis, drawEmojiGlyph}` intercept `printAt()`, `getTextWidth()`, and `printWrapped()` (including long-word fallback splitting), vertically centering `12×12` sprites against the active `AppletFont` line box and blitting via `drawPixel(..., textcolor)` so crop (`getWrappedTextHeight`), rotation, and inverted white-on-black notification banners all work automatically across every InkHUD applet with zero per-applet edits.
-  - `Applet::parseShortName()` guards against empty parsed strings and now renders supported emoji short names directly.
+#### 8. `src/graphics/niche/InkHUD/Applets/System/Logo/LogoApplet.cpp` & `userPrefs.jsonc`
+- Sets `USERPREFS_OEM_TEXT = "BlipHop"` and Signal Buddy `56 × 64` XBM bitmap in [`meshtastic_overlay/userPrefs.pictomesh.json`](meshtastic_overlay/userPrefs.pictomesh.json), and updates `LogoApplet::onRender()` to display the OEM logo on shutdown and reboot screens too.
 
 ---
 
-### C. Core Wiring Hooks (5 Minimal Integration Points)
+### C. BlipHop Core Wiring Hooks (`#ifdef` Gated)
 
-#### 7. `variants/nrf52840/heltec_mesh_pocket/platformio.ini`
-- Added `-D USE_PICTOMESH` to `build_flags` for `heltec-mesh-pocket-5000-inkhud` and `heltec-mesh-pocket-10000-inkhud`.
-- *(Note: Other boards such as `tracker-t1000-e` do not edit `platformio.ini`; [`tools/build_wall_any_board.ps1`](./tools/build_wall_any_board.ps1) injects `-DUSE_BLIPHOP_WALL` via `PLATFORMIO_BUILD_FLAGS`.)*
-
-#### 8. `src/modules/Modules.cpp`
-- In `setupModules()`:
-  - `#ifdef USE_PICTOMESH` â†’ `new PictoMeshModule();`
-  - `#if (defined(USE_BLIPHOP_WALL) || defined(USE_PICTOMESH)) && !defined(MESHTASTIC_EXCLUDE_BLIPHOP_WALL)` â†’ `new DoodleWallModule();`
-
-#### 9. `src/mesh/Router.cpp`
-- Under `#ifdef USE_PICTOMESH`, calls `PictoMeshModule::observeAirspacePacket(p, isDuplicate, airtimeMs)` in:
-  - `Router::handleReceived()` after `perhapsDecode(p)` for `src == RX_SRC_RADIO` (`isDuplicate = false`), and
-  - `Router::perhapsHandleReceived()` inside `if (shouldFilterReceived(p))` (`isDuplicate = true`).
-- Feeds passive, zero-allocation RAM Airspace Survey counters without altering routing decisions.
-
-#### 10. `variants/nrf52840/heltec_mesh_pocket/nicheGraphics.h`
-- Under `#ifdef USE_PICTOMESH`, includes `PictoMeshApplet.h` and registers `inkhud->addApplet("PictoMesh", new InkHUD::PictoMeshApplet, true, true);` at highest auto-show priority.
+- **`variants/nrf52840/heltec_mesh_pocket/platformio.ini`:** Adds `-D USE_PICTOMESH` for `heltec-mesh-pocket-{5000,10000}-inkhud`. *(Other boards inject `-DUSE_PICTOMESH` or `-DUSE_BLIPHOP_WALL` via `PLATFORMIO_BUILD_FLAGS`.)*
+- **`src/modules/Modules.cpp`:** Instantiates `PictoMeshModule` (`#ifdef USE_PICTOMESH`) and `DoodleWallModule` (`USE_BLIPHOP_WALL || USE_PICTOMESH`) in `setupModules()`.
+- **`src/mesh/Router.cpp`:** Calls `PictoMeshModule::allowOutboundTxDuringBurst(p)` in `Router::send()` and `PictoMeshModule::observeAirspacePacket(...)` in `handleReceived()` / `perhapsHandleReceived()`.
+- **`src/mesh/RadioLibInterface.{h,cpp}`:** Adds `sampleInstantRssi()` (idle RX noise sniff) and `flushPendingTxQueue()` (clean burst revert).
+- **`variants/nrf52840/heltec_mesh_pocket/nicheGraphics.h`:** Registers `InkHUD::PictoMeshApplet` at top auto-show priority under `#ifdef USE_PICTOMESH`.
 
 ---
 
-### D. New Standalone Files (Zero Stock File Edits)
+### D. New Standalone Files (Zero Stock Conflicts)
 
-- **`lib/bliphop_core/`** — Portable zero-`malloc` C99 core: `pm_types.h`, `pm_wire.{h,c}`, `pm_inflate.{h,c}`, `pm_reasm.{h,c}`, `pm_jbig.{h,c}`, `pm_emoji.{h,c}`, `pm_emoji_12x12_data.h`, `pm_render.{h,c}`, `pm_basemap.{h,c}`, `pm_wall.{h,c}`, `pm_font5x7.h`, `pm_stamps_24x24.h`.
-- **`src/modules/PictoMeshModule.{h,cpp}`** â€” Passive BlipHop `PRIVATE_APP` receiver + local `EXT_CONTROL` RPCs (capabilities query with `kCapDoodleWall = 0x20`, zero-reboot preset quick-switch, RAM preset scanner + quiet probe, passive airspace survey dump, on-demand `PMBM` v1 basemap storage). All large buffers (~25 KB) live in static `.bss`; sleeps indefinitely (`INT32_MAX`) when idle.
-- **`src/modules/DoodleWallModule.{h,cpp}`** â€” Board-agnostic public guestbook repeater activating on channels named `BlipHopWall`, `BlipWall`, `BHWall`, or `DoodleWall`. Enforces `1â€“4` packet ink-well cap, 2-segment FIFO LittleFS ring (`48 KB` nRF52 / `256 KB` ESP32), `hop_limit = 0` paced swap replies (`K = 2`), loop-proof `PM_FLAG_HAS_ORIG_SENDER` tagging. Buffers (~6.5 KB) live in static `.bss`; sleeps indefinitely (`INT32_MAX`) when idle.
-- **`src/graphics/niche/InkHUD/Applets/User/PictoMeshApplet.{h,cpp}`** â€” `250 Ã— 122` e-ink BlipHop drawing/photo viewer. Event-driven via `notifyNewPacket()` with `INT32_MAX` idle sleep (zero idle CPU wakeups), `2 s` mid-stream debounce, immediate completion render, and full refresh every `8` partial updates.
+- **`lib/bliphop_core/`** — Portable zero-`malloc` C99 core: `pm_types.h`, `pm_wire.{h,c}`, `pm_inflate.{h,c}`, `pm_reasm.{h,c}`, `pm_jbig.{h,c}`, `pm_jbig_enc.{h,c}`, `pm_emoji.{h,c}`, `pm_emoji_16x16_data.h`, `pm_render.{h,c}`, `pm_basemap.{h,c}`, `pm_wall.{h,c}`, `pm_font5x7.h`, `pm_stamps_24x24.h`.
+- **`src/modules/PictoMeshModule.{h,cpp}`** — Passive BlipHop `PRIVATE_APP` receiver + local `EXT_CONTROL` RPCs (capabilities query with `kCapDoodleWall = 0x20` & `FW_CAP_BURST_HOP = 0x80`, zero-reboot preset quick-switch, RAM preset scanner + quiet probe, RAM-only burst hopping, passive airspace survey, `PMBM` v1 basemap storage). Buffers (~25 KB) live in static `.bss`; sleeps `INT32_MAX` when idle.
+- **`src/modules/DoodleWallModule.{h,cpp}`** — Board-agnostic public guestbook repeater activating on `BlipHopWall` / `BlipWall` / `BHWall` / `DoodleWall` (`1–4` pkt cap, 2-segment LittleFS FIFO ring, `hop_limit = 0` paced swaps). Buffers (~6.5 KB) live in static `.bss`; sleeps `INT32_MAX` when idle.
+- **`src/graphics/niche/InkHUD/Applets/User/PictoMeshApplet.{h,cpp}`** — Event-driven (`INT32_MAX` idle sleep) `250 × 122` e-ink drawing/photo viewer with `2 s` mid-stream debounce and full refresh every `8` partial updates.
 
 ---
 
 ## 3. Chronological Changelog
 
-### 2026-12-21 — Inline 12×12 Monochrome E-Ink Emoji Rendering (`pm_emoji` + InkHUD)
-- **`tools/generate_emojis.py` & `lib/bliphop_core/{include/pm_emoji.h, src/pm_emoji.c, src/pm_emoji_12x12_data.h}`:** Added a tightly bit-packed `12×12` 1-bit monochrome emoji atlas covering **190 unique sprites + 71 semantic aliases = 261 non-compound emojis** (`4,084 B` `.rodata` tables; **`4,646 B` total Flash**, **`0 B` RAM** on Cortex-M4F), generated from `seguiemj.ttf` outlines plus 14 hand-tuned hero sprites (`☀️ ☁️ ☃️ ❤️ 🔥 🍑 ❄️ 🌧️ ⛈️ 📡 🔋 🦉 🖍️ 😍`).
-- **`lib/bliphop_core/src/pm_render.c`:** Wired inline UTF-8 emoji rendering (with scaling, Q14 rotation, and two-pass contrast halos) into BlipHop `OP_TEXT`.
-- **`meshtastic_overlay/src/graphics/niche/InkHUD/{AppletFont.cpp, Applet.h, Applet.cpp}`:** Wired 7-bit-clean idempotent 2-byte inline emoji tokens into InkHUD's central text measurement & drawing pipeline so all regular Meshtastic messages, tapbacks, notifications, and emoji node names render inline with zero per-applet edits and zero heap allocation.
-- **Verification:** `test_bliphop_core.c` (`-std=c99 -Wall -Wextra -Werror`) all green + `heltec-mesh-pocket-5000-inkhud` clean build (`RAM 53.8%` `133,892 B`, `Flash 86.6%` `706,032 B`, `109 KB` Flash free).
+### 2026-12-25 — Open-Licensed `16×16` Monochrome Emoji Atlas (`pm_emoji` v2) & Cross-Device Hardening
+- **`tools/emoji_16x16_atlas.png`, `tools/emoji_studio.html`, `tools/generate_emojis.py`:** Replaced the proprietary Windows `seguiemj.ttf` `12×12` generator with a pure-stdlib PNG compiler and browser touch-up studio backed by an open-licensed `16×16` monochrome atlas (Google Noto Emoji SIL OFL-1.1 + hand-tuned BranOwl Labs pixel art; `320 × 160` = exact `20 × 10` grid of `200` unique sprites).
+- **`lib/bliphop_core/{include/pm_emoji.h, src/pm_emoji.c, src/pm_emoji_16x16_data.h, src/pm_render.c}`:** Upgraded inline emojis from `12×12` (`190 + 71 = 261`) to `16×16` (**`200` unique glyphs + `86` explicit aliases + `5` Unicode category fallbacks**: unknown smileys → `😐`, foods → `🍔`, flags → `🚩` with Regional Indicator pair collapsing, nature → `🌲`, animals → `🐶`; `7,144 B` `.rodata` Flash, **`0 B` RAM**), matching InkHUD `fontMedium` (`FreeSans 9pt`, `17 px` height) natively. Removed legacy `pm_emoji_12x12_data.h`.
+- **`meshtastic_overlay/src/graphics/niche/InkHUD/{AppletFont.cpp, Applet.cpp}`:** Added Regional Indicator pair collapsing (`🇺🇸` → single `🚩`), flag tag stripping (`U+E0020..U+E007F`), `printWrapped()` line advance `max(lineHeight(), PM_EMOJI_HEIGHT + 1)`, and `getWrappedTextHeight()` bottom-overhang padding for `fontSmall`.
+- **Cross-device & `clang-tidy` (LLVM 19.1.0) audit fixes:** Fixed case-sensitive `#include "airtime.h"` / `"mesh/RadioLibInterface.h"`, RP2040/Portduino 2-arg `FSCom.open()`, and `uint32_t` channel loop in `DoodleWallModule.cpp`; float bounds-checking before `int16_t` narrowing plus screen-size scaling in `MapApplet.cpp`; portrait/narrow-display layout & `"BlipHop"` copy in `PictoMeshApplet.cpp`; removed `LogoApplet.cpp` dead stores; made `NRF52Bluetooth.cpp` `lastBasNotified` `std::atomic<uint8_t>`.
+- **Verification:** `test_bliphop_core` & `test_pm_wall` (123/123) pass under `-std=c99 -Wall -Wextra -Werror`; `clang-tidy` clean on all 9 `bliphop_core` C99 files and overlay code; ESP32-S3 (`heltec-v3`) compile-checked on `NimbleBluetooth`/`Power`/`SX126xInterface`/`RadioLibInterface`; `heltec-mesh-pocket-5000-inkhud` builds cleanly (`RAM 52.9%` `131,716 B`, `Flash 87.1%` `709,696 B`, `105.4 KB` Flash free).
 
-### 2026-12-17 â€” Proposal A RAM-Only Burst Hopping (`FW_CAP_BURST_HOP = 0x80`)
-- **`PictoMeshModule.{h,cpp}`:** Added autonomous RAM-only burst-hopping state machine (`0x0D`/`0x0E` OTA `OFFER/PING/DONE`/`ACK/DECLINE/PONG`, `0x80`/`0x8D`/`0x8E`/`0x8F` local RPCs), ~2 ms/slot pre-offer instant RSSI sniff across clean candidates, PKI/private-channel auth gate, ignored-peer check, `>= 5 s` cooldown & `<= 30%` 60 s duty cap, glare tie-breaker, rolling idle + hard watchdogs, and zero flash writes.
-- **`Router.cpp`, `RadioLibInterface.{h,cpp}`, `SX126xInterface.cpp`:** Added `allowOutboundTxDuringBurst()` TX suppression + `hop_limit = 0` / `want_ack = false` enforcement, `sampleInstantRssi()`, `flushPendingTxQueue()` on burst revert, `resetAGC()` inhibit during active bursts, and `0x8B5` RX-boost re-apply in `SX126xInterface::reconfigure()`. Verified clean build on `heltec-mesh-pocket-5000-inkhud` (`RAM 53.2%`, `Flash 85.2%`).
+### 2026-12-24 — Upstream-Readiness Hardening & RAM Cleanup
+- **`NRF52Bluetooth.cpp`, `NimbleBluetooth.cpp`, `Power.cpp`:** Added `bleBasInitialized` pre-init guard, `blebas.notify()` return-value check, unconditional `lastBasNotified` reset on connect/disconnect, and oversized-packet `lastToRadioLen` reset on nRF52; added matching rate-limited BLE Battery Service notify + `ToRadio` length/window deduplication on ESP32 (`NimbleBluetooth.cpp`); guarded `Power.cpp` `updateBatteryLevel()` with `#if !defined(ARCH_PORTDUINO)`.
+- **`SX126xInterface.cpp`:** Added `LOG_WARN` check on `0x8B5` register re-apply inside `reconfigure()`.
+- **`MapApplet.{h,cpp}`:** Collapsed transient `.bss` scratch buffers into a single shared `MapScratch` union (saving `2,176 B` RAM on MeshPocket: `53.8%` → `52.9%` RAM, `86.5%` Flash), guarded `width()/height() == 0` in `calculateMapScale()`, guarded `drawStyledLineClipped`/`clipLine` under `#ifdef USE_PICTOMESH`, and removed Arduino `max()`/`map()` macro calls.
+- **`AppletFont.cpp` & `Applet.cpp`:** Guarded stock `0x1C..0x1F` single-byte emoji fallbacks under `#ifndef USE_PICTOMESH` to prevent token-prefix collisions (e.g., `🫡`), and fixed `-Wsign-compare` in `Applet::printWrapped()`.
+- **`BatteryIconApplet.{h,cpp}` & `PositionsApplet.{h,cpp}`:** Replaced Arduino `abs()` macro usage with explicit signed delta check, generalized charging/comment copy, and cleaned up trailing newlines.
 
-### 2026-12-15 â€” Airspace Survey Self-Loopback Filter Fix
-- **`PictoMeshModule.cpp` (`recordAirspacePacket`):** Added `p->from == 0u` check alongside `p->from == nodeDB->getNodeNum()` so phoneâ†’radio local loopback RPCs (`FW_SURVEY_QUERY`, `FW_CAPS_QUERY`, `FW_BASEMAP_*`, local `AdminMessage`) delivered via `Router::sendLocal()` â†’ `fromRadioQueue` are no longer falsely counted as incoming BlipHop LoRa packets.
+### 2026-12-21 — Initial Inline `12×12` Monochrome E-Ink Emoji Rendering (`pm_emoji` v1)
+- Added initial `12×12` bit-packed emoji table (`190` sprites + `71` aliases = `261` emojis, `4,646 B` Flash, `0 B` RAM) wired into `pm_render.c` and InkHUD `AppletFont` / `Applet` (later superseded by the open-licensed `16×16` atlas on 2026-12-25).
 
-### 2026-12-14 â€” Power, BLE & Stability Hardening + Board-Agnostic `BlipHopWall`
-- **Stock bug fixes (`NRF52Bluetooth.cpp`, `Power.cpp`):**
-  - Fixed Android Connected Devices widget showing `0% battery remaining` via boot/connect GATT seeding + rate-limited `blebas.notify()` (max 1 per 5 min, `>= 2%` delta or `>= 1%` below `15%`), hooked into `Power::readPowerStatus()` with zero extra ADC reads.
-  - Fixed `onToRadioWrite()` duplicate/prefix silent drop bug using `lastToRadioLen` + `250 ms` deduplication window.
-- **InkHUD power & reliability (`PositionsApplet`, `BatteryIconApplet`, `MapApplet`, `LogoApplet`, `userPrefs`):**
-  - Stopped background `POSITION` packets from hijacking the screen or thrashing e-ink (`60 s` refresh cooldown, foreground or `> 50 m` self-move only).
-  - Added `Â±2%` hysteresis and `+` charging indicator to `BatteryIconApplet`.
-  - Eliminated all 6 per-render `std::vector` heap allocations in `MapApplet` (static `.bss` arrays), removed `assert()` calls, guarded `hop_limit == 0`.
-  - Updated `USERPREFS_OEM_TEXT` to `"BlipHop"` and updated `LogoApplet` to draw the Signal Buddy logo on shutdown/reboot screens too.
-- **Zero-idle-wakeup & static `.bss` modules (`PictoMeshModule`, `DoodleWallModule`, `PictoMeshApplet`):**
-  - Moved `PictoMeshModule` (~25 KB) and `DoodleWallModule` (~6.5 KB) buffers off C++ heap into static `.bss`.
-  - Switched `PictoMeshApplet`, `PictoMeshModule`, and `DoodleWallModule` to `INT32_MAX` idle sleep (0 wakeups when idle).
-- **Board-agnostic Doodle Wall (`pm_wall.{h,c}`, `DoodleWallModule.{h,cpp}`, `build_wall_any_board.ps1`):**
-  - Added `BlipHopWall` public repeater module (`kCapDoodleWall = 0x20`) and verified clean builds for both `heltec-mesh-pocket-5000-inkhud` (`RAM 53.2%`, `Flash 84.5%`) and `tracker-t1000-e` (`RAM 38.1%`, `Flash 59.8%`).
+### 2026-12-17 — Proposal A RAM-Only Burst Hopping (`FW_CAP_BURST_HOP = 0x80`)
+- Added autonomous RAM-only burst-hopping state machine in `PictoMeshModule.{h,cpp}` with pre-offer RSSI sniff, PKI/private-channel auth gate, cooldown/duty caps, glare tie-breaker, watchdogs, and zero flash writes, plus `Router.cpp` / `RadioLibInterface` / `SX126xInterface` hooks (`RAM 53.2%`, `Flash 85.2%`).
 
-### 2026-12-13 â€” InkHUD Vector Basemap & Bounding-Box Alignment
-- Implemented `pm_basemap.{h,c}` (`PMBM` v1 `DELTA8` polyline format, `<= 4 KB` in LittleFS) and `MapApplet` outlier-proof viewport, clustering, hop dots, radar rings, North arrow, scale bar, and vector basemap overlay.
-- Added on-demand basemap upload RPC to `PictoMeshModule` and fixed viewport/basemap bounding-box alignment.
+### 2026-12-15 — Airspace Survey Self-Loopback Filter Fix
+- Added `p->from == 0u` check in `PictoMeshModule::recordAirspacePacket()` so local phone→radio loopback RPCs are not counted as incoming LoRa packets.
 
-### 2026-12-11 â€“ 2026-12-12 â€” Live Preset Hopping, Regional Scan & Passive Airspace Survey
-- Added zero-reboot `EXT_CONTROL` RPCs (`CAPS_QUERY`, `TEMP_PRESET_SET/REVERT`, `QUICK_PRESET_COMMIT`, `SCAN_PROBE`) to `PictoMeshModule`.
-- Added passive `Router.cpp` hooks (`observeAirspacePacket`) for RAM-only Airspace Survey packet counters.
-- Replaced stock Meshtastic boot logo with custom Signal Buddy XBM logo via `userPrefs.pictomesh.json` + `tools/generate_boot_logo.py`.
+### 2026-12-14 — Power, BLE & Stability Hardening + Board-Agnostic `BlipHopWall`
+- Fixed nRF52 Android `"0% battery remaining"` BAS bug and `onToRadioWrite()` prefix/duplicate drop bug; added `PositionsApplet` `60 s` cooldown, `BatteryIconApplet` hysteresis/`+` icon, `MapApplet` zero-heap `.bss` refactor, `LogoApplet` shutdown branding, `INT32_MAX` idle sleep across all BlipHop modules/applets, and standalone `BlipHopWall` repeater (`heltec-mesh-pocket-5000-inkhud` + `tracker-t1000-e`).
 
-### 2026-12-09 â€“ 2026-12-10 â€” Initial v1 Static-Display Port (`MeshPocket Gen 1`)
-- Built zero-`malloc` C99 `lib/bliphop_core/` (`pm_wire`, `pm_inflate`, `pm_reasm`, `pm_jbig`, `pm_render`, `pm_font5x7`, `pm_stamps_24x24`).
-- Created `PictoMeshModule`, `PictoMeshApplet`, `install_into_meshtastic.ps1`, and initial wiring hooks in `platformio.ini`, `Modules.cpp`, and `nicheGraphics.h`.
+### 2026-12-13 — InkHUD Vector Basemap & Bounding-Box Alignment
+- Implemented `pm_basemap.{h,c}` (`PMBM` v1 `DELTA8` polyline format, `<= 4 KB` LittleFS) and `MapApplet` outlier-proof viewport, clustering, hop dots, radar rings, North arrow, scale bar, and vector basemap overlay.
+
+### 2026-12-11 – 2026-12-12 — Live Preset Hopping, Regional Scan & Passive Airspace Survey
+- Added zero-reboot `EXT_CONTROL` RPCs (`CAPS_QUERY`, `TEMP_PRESET_SET/REVERT`, `QUICK_PRESET_COMMIT`, `SCAN_PROBE`), passive `Router.cpp` airspace hooks, and Signal Buddy XBM boot logo.
+
+### 2026-12-09 – 2026-12-10 — Initial v1 Static-Display Port (`MeshPocket Gen 1`)
+- Built zero-`malloc` C99 `lib/bliphop_core/` (`pm_wire`, `pm_inflate`, `pm_reasm`, `pm_jbig`, `pm_render`, `pm_font5x7`, `pm_stamps_24x24`), `PictoMeshModule`, and `PictoMeshApplet`.
 
 ---
 
-## 4. Upstream Rebase Checklist
+## 4. Upstream Parity & PR Assessment (vs. `develop` `566e23b`)
 
-When rebasing `firmware/.meshtastic-upstream` onto a newer Meshtastic tag:
+Audited **2026-12-25** against `meshtastic/firmware` `develop` (`566e23b`, `1,461` commits ahead of our pinned `54e0d8d` base). Note that `bliphop-firmware-meshtastic` intentionally remains a lightweight **overlay repository** (not a full git fork); any upstream PRs should be submitted from a separate fork branched off `develop`.
 
-1. Save a patch of the 9 upstream-only files before checking out the new tag:
+### Already Implemented Upstream (Drop on Next Pin Bump / Do Not PR)
+- **`src/Power.cpp` (`L1254–1256`):** Upstream now mirrors `powerStatus2.getBatteryChargePercent()` into `updateBatteryLevel()` inside `Power::readPowerStatus()` whenever `hasBattery == OptTrue`.
+- **`src/mesh/SX126xInterface.cpp` (`L247`, `L330`, `L1080–1089`):** Upstream de-templated `SX126xInterface` (`#12178`), re-applies `setRxBoostedGainMode()` in `reconfigure()`, and re-applies both `setRxBoostedGainMode()` and register `0x8B5` with `LOG_WARN` in `reinitChip()` and `resetAGC()`. *(When bumping our pin, note `resetAGC()` now returns `bool` for our BlipHop-only `isBurstActive()` guard.)*
+
+### Partially Implemented Upstream (Missing Fixes Still Worth PRing)
+- **`src/platform/nrf52/NRF52Bluetooth.cpp`:** Upstream added a pre-init check (`if (!nrf52Bluetooth) return;`), `<= 100` clamping, and `lastBatteryLevel` dedup (`L507–517`), **but still:**
+  1. Initializes `blebas.write(0)` on boot (`L476`) without seeding real `%` on boot/connect.
+  2. Never calls `blebas.notify()` (`L517`), leaving Android's Connected Devices battery `%` stale.
+  3. Retains the `onToRadioWrite()` `memcmp(lastToRadio, data, len) != 0` missing-length / missing-time-window bug (`L283`).
+- **`src/nimble/NimbleBluetooth.cpp`:** Upstream now seeds `initialLevel` (`L1058–1061`), clears `BatteryCharacteristic = nullptr` on `deinit` (`L881`), clamps `<= 100`, dedups `lastBatteryLevel`, and calls `notify()` (`L1079–1081`) using NimBLE v2 (`val.getData()`/`val.getLength()`), **but still:**
+  1. Retains the `onWrite()` `memcmp(lastToRadio, val.getData(), val.getLength()) != 0` missing-length / missing-time-window bug (`L496`).
+  2. Sends unthrottled BLE notifies on 1% ADC oscillation.
+
+### Not Implemented Upstream (Clean PR Candidates)
+- **`BatteryIconApplet.{h,cpp}`:** `0` upstream commits since `54e0d8d`; applies cleanly onto `develop` (`±2%` hysteresis + `+` charging icon).
+- **`PositionsApplet.{h,cpp}`:** `0` upstream commits since `54e0d8d`; applies cleanly onto `develop` (`60 s` refresh cooldown + closes upstream's `// Todo` on `requestAutoshow()`).
+- **`AppletFont.cpp` & `Applet.{h,cpp}` (`16×16` open-licensed inline emojis):** Upstream `AppletFont.cpp` still maps only ~24 emojis to `0x01..0x1F` (`0` commits since `54e0d8d`). To PR standalone, decouple `pm_emoji.*` from `USE_PICTOMESH` and adapt `Applet.cpp`'s `NodeInfoLite` accessors (`nodeInfoLiteHasUser(node)` / `node->short_name`).
+- **`LogoApplet.cpp`:** `0` upstream commits since `54e0d8d` (BlipHop branding only).
+
+### Upstream Changes Affecting Our Next Pin Bump
+- **`MapApplet.{h,cpp}`:** Upstream added embedded & SD-card raster map tiles (`#12118`), manual zoom, and Waypoints + Geofences (`#10920`). Upstream **still lacks** our outlier-proof viewport, proximity clustering, zero-heap `.bss` scratch, `assert()` removals, `hop_limit == 0` div-by-zero fix (`L1096`), and LittleFS vector basemaps (for SD-less boards like MeshPocket)—but our `MapApplet` overlay will need to be reconciled with upstream Waypoints/Zoom when bumping `UPSTREAM_MESHTASTIC_COMMIT`.
+- **`NodeInfoLite` API (`MapApplet`, `Applet`, `PictoMeshModule`):** Upstream slimmed `NodeInfoLite` (`nodeInfoLiteHasUser(node)`, `node->short_name`, and `nodeDB->copyNodePosition(node->num, pos)` instead of direct `node->position.*`).
+- **`Router.cpp` & `nicheGraphics.h`:** `Router.cpp` added new `DecodeState` values (`DECODE_POLICY_REJECT`, `DECODE_SIGNATURE_MISMATCH`, `DECODE_FAILURE`) at `L1714–1716`; `nicheGraphics.h` added `WaypointListApplet` and `OLED_*` font-codepage macros.
+
+### Recommended Upstream PR Queue (Against `meshtastic/firmware` `develop`)
+1. **PR 1 — BLE `ToRadio` duplicate/prefix drop fix** (`NRF52Bluetooth.cpp` + `NimbleBluetooth.cpp`)
+2. **PR 2 — nRF52 BLE Battery Service seeding + rate-limited `blebas.notify()`** (`NRF52Bluetooth.cpp`)
+3. **PR 3 — InkHUD `BatteryIconApplet` hysteresis + `+` charging badge** (`BatteryIconApplet.{h,cpp}`)
+4. **PR 4 — InkHUD `PositionsApplet` `60 s` cooldown + no background `requestAutoshow()`** (`PositionsApplet.{h,cpp}`)
+5. *(Optional quick bugfix)* **PR 5 — InkHUD `MapApplet` `hop_limit == 0` div-by-zero guard** (`MapApplet.cpp:1096`)
+
+---
+
+## 5. Upstream Rebase Checklist
+
+When rebasing `.meshtastic-upstream` onto a newer Meshtastic tag:
+
+1. Refresh `meshtastic_overlay/upstream_hooks.patch` from the 10 upstream-only files before checking out the new tag:
    ```powershell
-   git -C firmware\.meshtastic-upstream diff -- `
+   git -C .meshtastic-upstream diff --output=meshtastic_overlay/upstream_hooks.patch -- `
      src/Power.cpp `
      src/platform/nrf52/NRF52Bluetooth.cpp `
+     src/nimble/NimbleBluetooth.cpp `
      src/mesh/Router.cpp `
      src/mesh/RadioLibInterface.h `
      src/mesh/RadioLibInterface.cpp `
      src/mesh/SX126xInterface.cpp `
      src/modules/Modules.cpp `
      variants/nrf52840/heltec_mesh_pocket/nicheGraphics.h `
-     variants/nrf52840/heltec_mesh_pocket/platformio.ini > upstream-hooks.patch
+     variants/nrf52840/heltec_mesh_pocket/platformio.ini
    ```
-2. Check out the new upstream Meshtastic tag in `firmware/.meshtastic-upstream`.
-3. Run `.\tools\install_into_meshtastic.ps1 -MeshtasticDir .\firmware\.meshtastic-upstream` to reinstall `lib/bliphop_core/`, all overlay files (`AppletFont`, `Applet`, `MapApplet`, `PositionsApplet`, `BatteryIconApplet`, `LogoApplet`, `PictoMeshApplet`, `PictoMeshModule`, `DoodleWallModule`), and `userPrefs.jsonc`.
-4. Re-apply `upstream-hooks.patch` (resolving any context shifts, and checking whether upstream has already fixed the `NRF52Bluetooth.cpp` / `Power.cpp` bugs).
-5. Review InkHUD upstream diffs against our mirrored `AppletFont`, `Applet`, `MapApplet`, `PositionsApplet`, `BatteryIconApplet`, and `LogoApplet` files for any API changes.
-6. Build and verify both targets (`heltec-mesh-pocket-5000-inkhud` and `tracker-t1000-e` via `build_wall_any_board.ps1`), stage fresh `.uf2` and `-ota.zip` files into `dist/`, and add a new entry to Â§3 above.
+2. Check out the new upstream Meshtastic tag in `.meshtastic-upstream` and update `UPSTREAM_MESHTASTIC_COMMIT`.
+3. Run `python tools/apply_overlay.py .meshtastic-upstream` to reinstall `lib/bliphop_core/`, all overlay-mirrored files, `userPrefs.jsonc`, and `upstream_hooks.patch`.
+4. Resolve any context shifts in `upstream_hooks.patch` (checking whether upstream has already merged the `NRF52Bluetooth` / `NimbleBluetooth` / `Power` / `SX126xInterface` fixes).
+5. Diff InkHUD upstream updates against our mirrored `AppletFont`, `Applet`, `MapApplet`, `PositionsApplet`, `BatteryIconApplet`, and `LogoApplet` files.
+6. Run both C99 unit test suites and verify PlatformIO builds (`heltec-mesh-pocket-5000-inkhud`, `heltec-mesh-pocket-10000-inkhud`, `tracker-t1000-e`, `rak4631`, and an ESP32 target such as `heltec-v3`), then append a §3 changelog entry.

@@ -104,7 +104,7 @@ ProcessMessage InkHUD::PositionsApplet::handleReceived(const meshtastic_MeshPack
         const uint32_t now = millis();
         const bool selfMoved = isFromUs(&mp);
         const bool cooldownElapsed = (lastRefreshMs == 0u) || ((uint32_t)(now - lastRefreshMs) >= kMinRefreshCooldownMs);
-        // Never steal foreground from BlipHop/Messages for routine background POSITION chatter,
+        // Never steal foreground from active messages for routine background POSITION chatter,
         // and rate-limit map redraws to >= 60s in busy urban meshes to protect e-ink & battery.
         if (isForeground() && (selfMoved || cooldownElapsed)) {
             lastRefreshMs = now ? now : 1u;

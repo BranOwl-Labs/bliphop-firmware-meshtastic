@@ -156,8 +156,8 @@ jobs:
           BlipHop Meshtastic firmware **${TAG}** (based on upstream Meshtastic \`${{ steps.meta.outputs.upstream_commit }}\`).
 
           ### Included Hardware Targets (nRF52840 BLE OTA \`.zip\` + USB \`.uf2\`)
-          - \`heltec-mesh-pocket-5000-inkhud\` (InkHUD + inline 12x12 E-Ink emojis + vector basemap + burst hop + Doodle Wall)
-          - \`heltec-mesh-pocket-10000-inkhud\` (InkHUD + inline 12x12 E-Ink emojis + vector basemap + burst hop + Doodle Wall)
+          - \`heltec-mesh-pocket-5000-inkhud\` (InkHUD + inline 16x16 E-Ink emojis + vector basemap + burst hop + Doodle Wall)
+          - \`heltec-mesh-pocket-10000-inkhud\` (InkHUD + inline 16x16 E-Ink emojis + vector basemap + burst hop + Doodle Wall)
           - \`tracker-t1000-e\` (BlipHop burst hop + quick preset switch + preset scan + airspace survey + Doodle Wall)
           - \`rak4631\` (BlipHop burst hop + quick preset switch + preset scan + airspace survey + Doodle Wall)
 

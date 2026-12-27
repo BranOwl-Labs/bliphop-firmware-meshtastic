@@ -144,6 +144,9 @@ std::string InkHUD::AppletFont::decodeUTF8(const std::string &encoded)
     // Holds bytes for one UTF-8 char during parsing
     std::string utf8Char;
     uint8_t utf8CharSize = 0;
+#ifdef USE_PICTOMESH
+    bool prevWasRegionalIndicator = false;
+#endif
 
     for (const char &c : encoded) {
 
@@ -176,6 +179,17 @@ std::string InkHUD::AppletFont::decodeUTF8(const std::string &encoded)
                 utf8CharSize = 0;
                 continue;
             }
+            if (pm_emoji_is_regional_indicator(utf32)) {
+                if (prevWasRegionalIndicator) {
+                    prevWasRegionalIndicator = false;
+                    utf8Char.clear();
+                    utf8CharSize = 0;
+                    continue;
+                }
+                prevWasRegionalIndicator = true;
+            } else {
+                prevWasRegionalIndicator = false;
+            }
             int16_t glyphIdx = pm_emoji_lookup(utf32);
             if (glyphIdx >= 0) {
                 uint8_t tok[2];
@@ -187,6 +201,8 @@ std::string InkHUD::AppletFont::decodeUTF8(const std::string &encoded)
                     continue;
                 }
             }
+        } else {
+            prevWasRegionalIndicator = false;
         }
 #endif
         // Remap the value to match the encoding of our 8-bit AppletFont
@@ -802,6 +818,9 @@ char InkHUD::AppletFont::applyEncoding(const std::string &utf8)
         // 0x1A Substitution (unused)
         REMAP(0x1F917, 0x1B) // 🤗 Hugging Face
 
+#ifndef USE_PICTOMESH
+        // When USE_PICTOMESH is enabled, 0x1C..0x1F are reserved as the lead byte of
+        // 2-byte inline pm_emoji escape tokens; never emit raw single-byte 0x1C..0x1F.
         REMAP(0x1F609, 0x1C) // 😉 Winking Face
         REMAP(0x1F61C, 0x1C) // 😜 Face with Stuck-Out Tongue and Winking Eye
         REMAP(0x1F60F, 0x1C) // 😏 Smirking Face
@@ -809,6 +828,7 @@ char InkHUD::AppletFont::applyEncoding(const std::string &utf8)
         REMAP(0x1F914, 0x1D) // 🤔 Thinking Face
         REMAP(0x1FAE1, 0x1E) // 🫡 Saluting Face
         REMAP(0x1F44C, 0x1F) // 👌 OK Hand Sign
+#endif
 
         REMAP(0x02755, '!') // ❕
         REMAP(0x02757, '!') // ❗
