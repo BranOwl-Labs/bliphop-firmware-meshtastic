@@ -36,6 +36,7 @@ class PictoMeshModule : public SinglePortModule, private concurrency::OSThread
     /** Snapshot metadata rendered in the InkHUD right-hand sidebar. */
     struct DisplaySummary {
         bool     has_message;
+        bool     has_visual;
         bool     is_complete;
         bool     is_canceled;
         bool     is_direct;

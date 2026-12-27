@@ -2029,6 +2029,7 @@ const pm_canvas_t *PictoMeshModule::renderLatest(DisplaySummary *summary_out)
 
     if (summary_out) {
         summary_out->has_message = true;
+        summary_out->has_visual = (slot->tlv_count > 0u) || slot->has_base_ref;
         summary_out->is_complete = pm_reasm_slot_is_complete(slot);
         summary_out->is_canceled = slot->is_canceled;
         summary_out->is_direct = slot->is_direct;

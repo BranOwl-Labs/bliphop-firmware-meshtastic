@@ -94,13 +94,101 @@ void PictoMeshApplet::onRender(bool /*full*/)
         return;
     }
 
-    /* 1. Left 122x122: Gate flagged sensitive media on non-DM channels, else blit 1-bit framebuffer */
-    if (info.is_sensitive && !info.is_direct) {
-        drawRect(4, 4, PM_CANVAS_W - 8, PM_CANVAS_H - 8, BLACK);
-        setFont(fontMedium);
-        printAt(PM_CANVAS_W / 2, PM_CANVAS_H / 2 - 8, "NSFW", CENTER, MIDDLE);
+    /* Build concise channel/DM label (no noisy #msgId) and packet counter (no noisy "OK") */
+    char ch_badge[24];
+    if (info.is_direct) {
+        snprintf(ch_badge, sizeof(ch_badge), "DM");
+    } else {
+        const char *ch_name = channels.getName(info.channel);
+        if (ch_name && ch_name[0] != '\0') {
+            snprintf(ch_badge, sizeof(ch_badge), "#%.14s", ch_name);
+        } else {
+            snprintf(ch_badge, sizeof(ch_badge), "Ch %u", (unsigned)info.channel);
+        }
+    }
+
+    char pkt_line[24];
+    if (info.is_canceled) {
+        snprintf(pkt_line, sizeof(pkt_line), "Canceled");
+    } else if (!info.is_complete) {
+        snprintf(pkt_line, sizeof(pkt_line), "RX %u/%u",
+                 (unsigned)info.received_packets, (unsigned)info.total_packets);
+    } else if (info.total_packets == 1u) {
+        snprintf(pkt_line, sizeof(pkt_line), "1 pkt");
+    } else {
+        snprintf(pkt_line, sizeof(pkt_line), "%u pkts", (unsigned)info.total_packets);
+    }
+
+    /* Format (1): Pure text (OP_PLAIN_TEXT) & voice-only messages —
+     * compact metadata bar at top + full-width parsed body below (zero duplication). */
+    if (!info.has_visual) {
         setFont(fontSmall);
-        printAt(PM_CANVAS_W / 2, PM_CANVAS_H / 2 + 10, "View in app", CENTER, MIDDLE);
+        const int16_t header_h = (int16_t)fontSmall.lineHeight() + 6;
+        const uint16_t pkt_w = getTextWidth(pkt_line);
+        printAt((int16_t)width() - 4, 3, pkt_line, RIGHT, TOP);
+
+        int16_t left_max_w = (int16_t)width() - (int16_t)pkt_w - 10;
+        if (left_max_w > 16) {
+            std::string hdr = parse(info.sender_label);
+            hdr += " | ";
+            hdr += ch_badge;
+            setCrop(0, 0, (uint16_t)left_max_w, (uint16_t)header_h);
+            printAt(4, 3, hdr, LEFT, TOP);
+            resetCrop();
+        }
+        drawLine(0, header_h, (int16_t)width() - 1, header_h, BLACK);
+
+        int16_t body_y = header_h + 4;
+        if (!info.is_complete && !info.is_canceled && info.total_packets > 0u) {
+            int16_t bar_w = (int16_t)width() - 8;
+            drawRect(4, body_y, bar_w, 5, BLACK);
+            int16_t fill_w = (int16_t)(((int32_t)(bar_w - 2) * info.received_packets) / info.total_packets);
+            if (fill_w > 0) {
+                fillRect(5, body_y + 1, fill_w, 3, BLACK);
+            }
+            body_y += 8;
+        }
+
+        if (info.is_sensitive && !info.is_direct) {
+            printAt(width() / 2, body_y + ((int16_t)height() - body_y) / 2, "NSFW - View in app", CENTER, MIDDLE);
+            return;
+        }
+
+        std::string body;
+        if (info.has_audio) {
+            char aud[24];
+            unsigned secs = (info.audio_duration_ms + 500u) / 1000u;
+            snprintf(aud, sizeof(aud), "[Voice %us]", secs ? secs : 1u);
+            body = aud;
+            if (info.has_transcript && info.transcript[0] != '\0') {
+                body += " ";
+                body += parse(info.transcript);
+            }
+        } else if (info.has_transcript && info.transcript[0] != '\0') {
+            body = parse(info.transcript);
+        }
+
+        if (!body.empty() && body_y < (int16_t)height() - 6) {
+            printWrapped(4, body_y, (uint16_t)(width() - 8), body);
+        }
+        return;
+    }
+
+    /* Format (2): Drawings, photos & remixes —
+     * landscape: metadata on left, full-height 122x122 canvas on right;
+     * portrait/narrow: 122x122 canvas on top, metadata below. */
+    const bool portrait = (height() > width()) || (width() < (PM_CANVAS_W + 40u));
+    const int16_t canvas_x0 = portrait ? (int16_t)(((int16_t)width() - (int16_t)PM_CANVAS_W) / 2)
+                                       : (int16_t)width() - (int16_t)PM_CANVAS_W;
+    const int16_t canvas_y0 = 0;
+
+    /* 1. Full-height 122x122 canvas (gated if flagged sensitive on non-DM channels) */
+    if (info.is_sensitive && !info.is_direct) {
+        drawRect(canvas_x0 + 4, canvas_y0 + 4, PM_CANVAS_W - 8, PM_CANVAS_H - 8, BLACK);
+        setFont(fontMedium);
+        printAt(canvas_x0 + PM_CANVAS_W / 2, canvas_y0 + PM_CANVAS_H / 2 - 8, "NSFW", CENTER, MIDDLE);
+        setFont(fontSmall);
+        printAt(canvas_x0 + PM_CANVAS_W / 2, canvas_y0 + PM_CANVAS_H / 2 + 10, "View in app", CENTER, MIDDLE);
     } else {
         const uint16_t max_y = (height() < PM_CANVAS_H) ? height() : PM_CANVAS_H;
         const uint16_t max_x = (width()  < PM_CANVAS_W) ? width()  : PM_CANVAS_W;
@@ -108,97 +196,80 @@ void PictoMeshApplet::onRender(bool /*full*/)
             const uint8_t *row = canvas->fb + (uint32_t)y * PM_CANVAS_ROW_BYTES;
             for (uint16_t x = 0; x < max_x; x++) {
                 if ((row[x >> 3] & (uint8_t)(0x80u >> (x & 7u))) != 0) {
-                    drawPixel(x, y, BLACK);
+                    drawPixel(canvas_x0 + (int16_t)x, canvas_y0 + (int16_t)y, BLACK);
                 }
             }
         }
 
         /* Thin frame around rendered aspect viewport */
-        drawRect(canvas->view_x0, canvas->view_y0, canvas->view_w, canvas->view_h, BLACK);
+        drawRect(canvas_x0 + (int16_t)canvas->view_x0, canvas_y0 + (int16_t)canvas->view_y0,
+                 canvas->view_w, canvas->view_h, BLACK);
     }
 
-    /* 2. Divider + Sidebar (landscape: right of 122x122; portrait/square: below 122x122) */
-    const bool portrait = (height() > width()) || (width() < (PM_CANVAS_W + 40u));
+    /* 2. Divider + Metadata column */
     int16_t sx = 0;
     int16_t sw = 0;
     int16_t cy = 0;
     if (portrait) {
-        drawLine(0, PM_CANVAS_H + 1, width() - 1, PM_CANVAS_H + 1, BLACK);
+        drawLine(0, PM_CANVAS_H + 1, (int16_t)width() - 1, PM_CANVAS_H + 1, BLACK);
         sx = 4;
         sw = (int16_t)width() - 8;
         cy = (int16_t)PM_CANVAS_H + 5;
     } else {
-        drawLine(PM_CANVAS_W + 1, 0, PM_CANVAS_W + 1, height() - 1, BLACK);
-        sx = (int16_t)PM_CANVAS_W + 5;
-        sw = (int16_t)width() - sx - 2;
+        const int16_t div_x = canvas_x0 - 2;
+        drawLine(div_x, 0, div_x, (int16_t)height() - 1, BLACK);
+        sx = 4;
+        sw = div_x - 6;
         cy = 4;
     }
     if (sw < 8 || cy >= (int16_t)height() - 4) {
         return;
     }
 
-    /* Sender label */
+    /* Sender label (clipped to metadata column so long handles never bleed into canvas) */
     setFont(fontMedium);
-    printAt(sx, cy, info.sender_label, LEFT, TOP);
+    setCrop(sx, cy, (uint16_t)sw, (uint16_t)(fontMedium.lineHeight() + 4));
+    printAt(sx, cy, parse(info.sender_label), LEFT, TOP);
+    resetCrop();
     cy += fontMedium.lineHeight() + 3;
 
-    /* Channel or DM badge */
+    /* Channel or DM label */
     setFont(fontSmall);
-    char badge[32];
-    if (info.is_direct) {
-        snprintf(badge, sizeof(badge), "DM #%u", (unsigned)info.msg_id);
-    } else {
-        const char *ch_name = channels.getName(info.channel);
-        if (ch_name && ch_name[0] != '\0') {
-            snprintf(badge, sizeof(badge), "#%.14s", ch_name);
-        } else {
-            snprintf(badge, sizeof(badge), "Ch %u", (unsigned)info.channel);
-        }
-    }
-    printAt(sx, cy, badge, LEFT, TOP);
-    cy += fontSmall.lineHeight() + 4;
+    printAt(sx, cy, ch_badge, LEFT, TOP);
+    cy += fontSmall.lineHeight() + 3;
 
-    /* Transfer status / progress bar */
-    char status_line[32];
-    if (info.is_canceled) {
-        snprintf(status_line, sizeof(status_line), "Canceled");
-        printAt(sx, cy, status_line, LEFT, TOP);
-        cy += fontSmall.lineHeight() + 4;
-    } else if (!info.is_complete) {
-        snprintf(status_line, sizeof(status_line), "RX %u/%u pkts",
-                 (unsigned)info.received_packets, (unsigned)info.total_packets);
-        printAt(sx, cy, status_line, LEFT, TOP);
-        cy += fontSmall.lineHeight() + 2;
-
-        /* Compact 6px progress bar */
+    /* Packet count / RX progress bar / Canceled */
+    printAt(sx, cy, pkt_line, LEFT, TOP);
+    cy += fontSmall.lineHeight() + 2;
+    if (!info.is_complete && !info.is_canceled && info.total_packets > 0u) {
         drawRect(sx, cy, sw, 6, BLACK);
-        if (info.total_packets > 0) {
-            int16_t fill_w = (int16_t)(((int32_t)(sw - 2) * info.received_packets) / info.total_packets);
-            if (fill_w > 0) {
-                fillRect(sx + 1, cy + 1, fill_w, 4, BLACK);
-            }
+        int16_t fill_w = (int16_t)(((int32_t)(sw - 2) * info.received_packets) / info.total_packets);
+        if (fill_w > 0) {
+            fillRect(sx + 1, cy + 1, fill_w, 4, BLACK);
         }
-        cy += 10;
+        cy += 9;
     } else {
-        snprintf(status_line, sizeof(status_line), "OK (%u pkts)", (unsigned)info.total_packets);
-        printAt(sx, cy, status_line, LEFT, TOP);
-        cy += fontSmall.lineHeight() + 4;
+        cy += 2;
     }
 
-    /* Optional Audio Note duration + Transcript caption */
+    /* Optional paired voice note / remix / HD photo caption */
     if (info.has_audio) {
-        char aud[28];
+        std::string vcap;
+        char aud[24];
         unsigned secs = (info.audio_duration_ms + 500u) / 1000u;
         snprintf(aud, sizeof(aud), "[Voice %us]", secs ? secs : 1u);
-        printAt(sx, cy, aud, LEFT, TOP);
-        cy += fontSmall.lineHeight() + 2;
-    }
-    if (info.has_transcript && cy < (int16_t)height() - 10) {
-        printWrapped(sx, cy, sw, info.transcript);
-    } else if (canvas->has_remix_placeholder && cy < (int16_t)height() - 10) {
-        printWrapped(sx, cy, sw, "Remix: view in BlipHop app");
-    } else if (canvas->has_unsupported_photo && cy < (int16_t)height() - 10) {
-        printWrapped(sx, cy, sw, "HD photo: view in BlipHop app");
+        vcap = aud;
+        if (info.has_transcript && info.transcript[0] != '\0') {
+            vcap += " ";
+            vcap += parse(info.transcript);
+        }
+        if (cy < (int16_t)height() - 8) {
+            printWrapped(sx, cy, (uint16_t)sw, vcap);
+        }
+    } else if (canvas->has_remix_placeholder && cy < (int16_t)height() - 8) {
+        printWrapped(sx, cy, (uint16_t)sw, "Remix: view in app");
+    } else if (canvas->has_unsupported_photo && cy < (int16_t)height() - 8) {
+        printWrapped(sx, cy, (uint16_t)sw, "HD photo: view in app");
     }
 }
 
