@@ -1,7 +1,7 @@
 # Meshtastic Stock Firmware Modification Log
 
 > **Upstream Base:** `meshtastic/firmware` `v2.7.26.54e0d8d` (`.meshtastic-upstream`)
-> **Snapshot Diffstat:** `32` stock files modified + `6` standalone overlay C++ files + `lib/bliphop_core/` C99 library
+> **Snapshot Diffstat:** `33` stock files modified + `6` standalone overlay C++ files + `lib/bliphop_core/` C99 library
 > **Related Docs:** [README.md](README.md) · [PORTING_AND_HAZARDS.md](PORTING_AND_HAZARDS.md)
 
 This document is the single source of truth for every modification made to stock Meshtastic firmware, how it is stored and applied by [`tools/apply_overlay.py`](tools/apply_overlay.py), and which changes are clean upstream PR candidates for `meshtastic/firmware`.
@@ -32,13 +32,14 @@ Files fall into three storage buckets:
 | 9 | `src/graphics/niche/InkHUD/Applets/Bases/Map/MapApplet.{h,cpp}` | Map overhaul + vector basemap | **Overlay-mirrored** | **Needs merge** with upstream SD maps & waypoints | `+782 / -441` |
 | 10 | `src/modules/Modules.cpp` | Module instantiation | **Upstream patch** | BlipHop only (`#ifdef` gated) | `+12 / -0` |
 | 11 | `src/mesh/Router.cpp` | Airspace survey + burst TX gate | **Upstream patch** | BlipHop only (`#ifdef` gated) | `+17 / -0` |
+| 11b | `src/mesh/PhoneAPI.cpp` | Clear `bliphop_client_connected_` on client disconnect (`PhoneAPI::close`) | **Upstream patch** | BlipHop only (`#ifdef` gated) | `+6 / -0` |
 | 12 | `src/mesh/RadioLibInterface.{h,cpp}` | Burst RSSI sniff & queue flush | **Upstream patch** | BlipHop only | `+21 / -0` |
 | 13 | `variants/nrf52840/heltec_mesh_pocket/platformio.ini` | `-D USE_PICTOMESH` | **Upstream patch** | BlipHop only | `+2 / -0` |
 | 14 | `variants/nrf52840/heltec_mesh_pocket/nicheGraphics.h` | Register `PictoMeshApplet` | **Upstream patch** | BlipHop only (`#ifdef` gated) | `+6 / -0` |
 | 15 | `userPrefs.jsonc` | OEM branding prefs | **Overlay-mirrored** | BlipHop only | `+5 / -5` |
 | 16 | `src/graphics/niche/InkHUD/Applets/System/Logo/LogoApplet.cpp` | OEM logo on shutdown too | **Overlay-mirrored** | BlipHop only | `+31 / -27` |
 
-*(Rows 1–16 represent **`32` individual stock files** when `.h`/`.cpp` pairs and grouped persistence/tapback files are counted separately.)*
+*(Rows 1–16 represent **`33` individual stock files** when `.h`/`.cpp` pairs and grouped persistence/tapback files are counted separately.)*
 
 ---
 
@@ -135,7 +136,7 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
 
 ### D. New Standalone Files (Zero Stock Conflicts)
 
-- **`lib/bliphop_core/`** — Portable zero-`malloc` C99 core: `pm_types.h`, `pm_wire.{h,c}`, `pm_inflate.{h,c}`, `pm_reasm.{h,c}`, `pm_jbig.{h,c}`, `pm_jbig_enc.{h,c}`, `pm_emoji.{h,c}`, `pm_emoji_16x16_data.h`, `pm_render.{h,c}`, `pm_basemap.{h,c}`, `pm_wall.{h,c}`, `pm_font5x7.h`, `pm_stamps_24x24.h`.
+- **`lib/bliphop_core/`** — Portable zero-`malloc` C99 core: `pm_types.h`, `pm_wire.{h,c}`, `pm_inflate.{h,c}`, `pm_reasm.{h,c}`, `pm_dm_ack.{h,c}`, `pm_jbig.{h,c}`, `pm_jbig_enc.{h,c}`, `pm_emoji.{h,c}`, `pm_emoji_16x16_data.h`, `pm_render.{h,c}`, `pm_basemap.{h,c}`, `pm_wall.{h,c}`, `pm_font5x7.h`, `pm_stamps_24x24.h`.
 - **`src/modules/PictoMeshModule.{h,cpp}`** — Passive BlipHop `PRIVATE_APP` receiver + local `EXT_CONTROL` RPCs (capabilities query with `kCapDoodleWall = 0x20` & `FW_CAP_BURST_HOP = 0x80`, zero-reboot preset quick-switch, RAM preset scanner + quiet probe, RAM-only burst hopping, passive airspace survey, `PMBM` v1 basemap storage). Buffers (~25 KB) live in static `.bss`; sleeps `INT32_MAX` when idle.
 - **`src/modules/DoodleWallModule.{h,cpp}`** — Board-agnostic public guestbook repeater activating on `BlipHopWall` / `BlipWall` / `BHWall` / `DoodleWall` (`1–4` pkt cap, 2-segment LittleFS FIFO ring, `hop_limit = 0` paced swaps). Buffers (~6.5 KB) live in static `.bss`; sleeps `INT32_MAX` when idle.
 - **`src/graphics/niche/InkHUD/Applets/User/PictoMeshApplet.{h,cpp}`** — Event-driven (`INT32_MAX` idle sleep) `250 × 122` e-ink drawing/photo viewer with `2 s` mid-stream debounce and full refresh every `8` partial updates.
@@ -143,6 +144,15 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
 ---
 
 ## 3. Chronological Changelog
+
+### 2026-12-28 — Phase 3 Radio-Side DM Chunk NACK (`0x01`) & `RADIO_ONLY` ACK (`0x13`) (`v2.7.26-bliphop.8`)
+- **Zero-`malloc` DM Tracker (`lib/bliphop_core/{include/pm_dm_ack.h, src/pm_dm_ack.c, test/test_pm_dm_ack.c}`):**
+  - Added `224 B` static-RAM 8-slot active-DM tracker (`64`-chunk split bitmap per `(sender, msgId)`) with bit-exact encoders for `EXT_SUBTYPE_DM_ACK (0x01)` partial NACKs (`missingCount >= 1`, strictly rejecting `0` so firmware can never forge a `✓ 📱` App ACK) and `EXT_SUBTYPE_DM_RADIO_ACK (0x13)` `RADIO_ONLY` complete receipts (`flags = 0x01` when received over burst-hop).
+- **Client Detection & Burst Integration (`PictoMeshModule.{h,cpp}`, `src/mesh/PhoneAPI.cpp`):**
+  - Sets `bliphop_client_connected_` on any valid local BlipHop `EXT_CONTROL` RPC (`CAPS_QUERY 0x81`, etc.) and clears it synchronously in `PhoneAPI::close()` (6-line `#ifdef USE_PICTOMESH` hook in `upstream_hooks.patch`). Advertises `kCapDmRadioAck = 0x40` in `CAPS_RESP`.
+  - When a BlipHop phone is connected on `LongFast`, firmware stays quiet and lets the phone emit genuine end-to-end `EXT_DM_ACK` (`✓ 📱`); during an active Burst-Hop fast slot (`BURST_OFFER(DONE)` → `BURST_RX_ACK_TAIL`, with `250 ms` fallback if `DONE` drops), firmware immediately rescues dropped chunks with a `< 5 ms` partial NACK (`0x01, missing=[...]`).
+  - When no BlipHop phone is connected (BLE off / standalone InkHUD / stock Meshtastic app), firmware emits partial NACKs (`0x01`, max 2 retries, duty-cycle guarded) and emits `EXT_SUBTYPE_DM_RADIO_ACK (0x13)` (`want_ack = false`) once all chunks are cached (`✓ 📻 <shortName>`).
+- **Verification:** `test_pm_dm_ack`, `test_bliphop_core`, and `test_pm_wall` (`126/126`) pass under `-std=c99 -Wall -Wextra -Werror`; PlatformIO builds pass for `heltec-mesh-pocket-5000-inkhud` (`RAM 53.8%` `133,764 B`, `Flash 87.7%` `715,008 B`) and `tracker-t1000-e` (`RAM 50.4%` `125,500 B`, `Flash 63.7%` `518,956 B`).
 
 ### 2026-12-27 — 1-Bit E-Ink Pattern Fills (`OP_FILL`) & Orphaned Emoji Tapback Suppression (`v2.7.26-bliphop.7`)
 - **Upstream Orphaned Tapback Fix (`TextMessageModule.{h,cpp}`, `ExternalNotificationModule.cpp`, `MeshService.cpp`, `ThreadedMessageApplet.cpp`):**
@@ -250,7 +260,7 @@ Audited **2026-12-25** against `meshtastic/firmware` `develop` (`566e23b`, `1,46
 
 When rebasing `.meshtastic-upstream` onto a newer Meshtastic tag:
 
-1. Refresh `meshtastic_overlay/upstream_hooks.patch` from the 21 upstream-only files before checking out the new tag:
+1. Refresh `meshtastic_overlay/upstream_hooks.patch` from the 22 upstream-only files before checking out the new tag:
    ```powershell
    git -C .meshtastic-upstream diff --output=meshtastic_overlay/upstream_hooks.patch -- `
      src/Power.cpp `
@@ -260,6 +270,7 @@ When rebasing `.meshtastic-upstream` onto a newer Meshtastic tag:
      src/mesh/MeshService.cpp `
      src/mesh/NodeDB.cpp `
      src/mesh/NodeDB.h `
+     src/mesh/PhoneAPI.cpp `
      src/mesh/RadioLibInterface.cpp `
      src/mesh/RadioLibInterface.h `
      src/mesh/Router.cpp `

@@ -41,6 +41,14 @@ jobs:
             test_bliphop_core.c -o test_bliphop_core
           ./test_bliphop_core
 
+      - name: Compile and run test_pm_dm_ack.c
+        working-directory: lib/bliphop_core/test
+        run: |
+          gcc -std=c99 -Wall -Wextra -Werror \
+            -I../include -I../src \
+            ../src/pm_dm_ack.c test_pm_dm_ack.c -o test_pm_dm_ack
+          ./test_pm_dm_ack
+
   build-and-release:
     name: Build 4 nRF52840 Targets & Publish Release
     needs: test-core

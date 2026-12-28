@@ -41,6 +41,7 @@ Enabled via `-D USE_PICTOMESH` (full BlipHop suite) or `-D USE_BLIPHOP_WALL` (st
 - **Zero-Reboot Radio Control (`EXT_CONTROL`, local BLE only):**
   - **Preset Quick-Switch & Regional Scanner:** Live RAM-only passive RX dwells with automatic TTL watchdog revert and optional quiet probe.
   - **RAM-Only Burst Hopping (`FW_CAP_BURST_HOP`):** Autonomous short-dwell offload onto clean slots for multi-packet 0-hop transfers with PKI/private-channel auth gating, instant RSSI sniff, cooldown/duty caps, and zero flash writes.
+  - **Radio-Side DM NACK & `RADIO_ONLY` ACK (`kCapDmRadioAck = 0x40`):** `224 B` static-RAM active-DM chunk bitmap (`pm_dm_ack`) that rescues dropped Burst-Hop chunks in `< 5 ms`, repairs missed multi-packet DM chunks when no BlipHop phone is connected (`EXT_SUBTYPE_DM_ACK 0x01` with `missingCount >= 1`), and emits explicit `EXT_SUBTYPE_DM_RADIO_ACK (0x13)` radio-only completion receipts without ever forging a BlipHop app receipt.
   - **Passive Airspace Survey:** Zero-allocation RAM packet, duplicate, and airtime counters.
 - **Phone-Pushed Vector Basemaps (`PMBM` v1):** `<= 4 KB` tangent-plane coastlines, rivers, highways, and borders stored in LittleFS (`/prefs/pm_basemap.bin`).
 - **Doodle Wall Repeater (`DoodleWallModule` / `pm_wall`):** Board-agnostic public guestbook on channel `BlipHopWall` with a 2-segment LittleFS FIFO ring and `hop_limit = 0` swap replies.
@@ -151,6 +152,11 @@ gcc -std=c99 -Wall -Wextra -Werror -I../include -I../src \
     ../src/pm_inflate.c ../src/pm_wire.c ../src/pm_reasm.c ../src/pm_wall.c \
     test_pm_wall.c -o test_pm_wall
 ./test_pm_wall
+
+# 3. Radio-side DM chunk tracker, partial NACK (0x01) & RADIO_ONLY ACK (0x13) suite
+gcc -std=c99 -Wall -Wextra -Werror -I../include -I../src \
+    ../src/pm_dm_ack.c test_pm_dm_ack.c -o test_pm_dm_ack
+./test_pm_dm_ack
 ```
 
 *(On Windows PowerShell, use backticks `` ` `` for line continuation and `.exe` output filenames.)*

@@ -106,6 +106,7 @@ constexpr uint8_t kCapScanProbe         = 0x04u;
 constexpr uint8_t kCapAirspaceSurvey    = 0x08u;
 constexpr uint8_t kCapVectorBasemap     = 0x10u;
 constexpr uint8_t kCapDoodleWall        = 0x20u;
+constexpr uint8_t kCapDmRadioAck        = 0x40u;
 constexpr uint8_t kCapBurstHop          = 0x80u;
 
 constexpr uint8_t kBasemapStateEmpty     = 0x00u;
@@ -156,6 +157,7 @@ PictoMeshModule::PictoMeshModule()
     /* Allow local phone -> own-radio ToRadio packets (isFromUs && isToUs) for EXT_CONTROL RPCs */
     loopbackOk = true;
     pm_reasm_init(&reasm_);
+    pm_dm_tracker_init(&dm_tracker_);
     memset(&canvas_, 0, sizeof(canvas_));
     resetSurveyCounters();
     singleton_ = this;
@@ -200,6 +202,103 @@ bool PictoMeshModule::isRadioBusyRxOrTx()
 bool PictoMeshModule::isBurstActive()
 {
     return singleton_ && singleton_->burst_.hopped;
+}
+
+void PictoMeshModule::onPhoneApiDisconnected()
+{
+    if (singleton_) {
+        singleton_->bliphop_client_connected_ = false;
+    }
+}
+
+bool PictoMeshModule::isBlipHopClientConnected() const
+{
+    if (!bliphop_client_connected_) return false;
+    if (service && service->api_state == MeshService::STATE_DISCONNECTED) {
+        return false;
+    }
+    return true;
+}
+
+void PictoMeshModule::sendRadioDmAckAction(const pm_dm_action_t &action)
+{
+    if (action.kind == PM_DM_ACTION_NONE || !router || !service) return;
+    if (temp_active_ || !config.lora.tx_enabled) return;
+    /* Never transmit a DM ACK/NACK onto a DIFFERENT peer's active burst slot */
+    if (burst_.hopped && burst_.peer_node != action.to_node) return;
+    if (!burst_.hopped && airTime && (!airTime->isTxAllowedChannelUtil(false) || !airTime->isTxAllowedAirUtil())) {
+        LOG_INFO("PictoMesh: deferred/skipped radio DM ACK due to duty-cycle limit");
+        return;
+    }
+
+    meshtastic_MeshPacket *p = router->allocForSending();
+    if (!p) return;
+
+    size_t encoded = 0u;
+    if (action.kind == PM_DM_ACTION_SEND_NACK) {
+        encoded = pm_dm_encode_nack(action.msg_id, action.missing_seqs, action.missing_count,
+                                    p->decoded.payload.bytes, sizeof(p->decoded.payload.bytes));
+    } else if (action.kind == PM_DM_ACTION_SEND_RADIO_ACK) {
+        encoded = pm_dm_encode_radio_ack(action.msg_id, action.flags,
+                                         p->decoded.payload.bytes, sizeof(p->decoded.payload.bytes));
+    }
+
+    if (encoded == 0u) {
+        packetPool.release(p);
+        return;
+    }
+
+    p->to = action.to_node;
+    p->channel = action.channel;
+    p->want_ack = false;
+    p->pki_encrypted = true;
+    p->priority = meshtastic_MeshPacket_Priority_RELIABLE;
+    if (burst_.hopped) {
+        p->hop_limit = 0;
+    }
+    p->which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    p->decoded.portnum = meshtastic_PortNum_PRIVATE_APP;
+    p->decoded.payload.size = (pb_size_t)encoded;
+
+    service->sendToMesh(p);
+    if (action.kind == PM_DM_ACTION_SEND_NACK) {
+        LOG_INFO("PictoMesh: radio DM NACK (0x01) msg=#%u missing=%u to=0x%08lx (%s)",
+                 (unsigned)action.msg_id, (unsigned)action.missing_count, (unsigned long)action.to_node,
+                 burst_.hopped ? "burst" : "home");
+    } else {
+        LOG_INFO("PictoMesh: radio DM RADIO_ONLY ACK (0x13) msg=#%u flags=0x%02x to=0x%08lx (%s)",
+                 (unsigned)action.msg_id, (unsigned)action.flags, (unsigned long)action.to_node,
+                 burst_.hopped ? "burst" : "home");
+    }
+}
+
+void PictoMeshModule::observeInboundDmForRadioAck(const meshtastic_MeshPacket &mp, const uint8_t *bytes, size_t len,
+                                                  uint32_t now_ms)
+{
+    if (!bytes || len < PM_HEADER_BYTES) return;
+    const uint8_t ver = (bytes[2] >> 6) & 0x03u;
+    const uint8_t pkt_type = (bytes[2] >> 3) & 0x07u;
+    const bool wire_is_direct = (bytes[2] & PM_FLAG_IS_DIRECT) != 0u;
+    if (ver != PM_PROTOCOL_VERSION || pkt_type != PM_PKT_CANVAS_DATA || !wire_is_direct) return;
+
+    /* Strictly require an authenticated over-the-air PKI DM addressed directly to us */
+    const NodeNum myNum = nodeDB ? nodeDB->getNodeNum() : 0u;
+    if (mp.via_mqtt || !mp.pki_encrypted || myNum == 0u || isBroadcast(mp.to) || mp.to != myNum) return;
+
+    const meshtastic_NodeInfoLite *sender_node = nodeDB ? nodeDB->getMeshNode(mp.from) : nullptr;
+    if (sender_node && sender_node->is_ignored) return;
+
+    const uint16_t msg_id = (uint16_t)(((uint16_t)bytes[3] << 8) | bytes[4]);
+    const uint8_t seq = bytes[5];
+    const uint8_t total = bytes[6];
+    const bool via_burst = burst_.hopped && burst_.is_direct && mp.from == burst_.peer_node &&
+                           (burst_.phase == BURST_RX_ACTIVE || burst_.phase == BURST_RX_WAIT_PING ||
+                            burst_.phase == BURST_RX_ACK_TAIL);
+
+    if (pm_dm_tracker_observe_chunk(&dm_tracker_, mp.from, mp.channel, msg_id, seq, total,
+                                    via_burst, mp.want_ack, isBlipHopClientConnected(), now_ms)) {
+        setIntervalFromNow(50);
+    }
 }
 
 bool PictoMeshModule::allowOutboundTxDuringBurst(meshtastic_MeshPacket *p)
@@ -312,10 +411,31 @@ int32_t PictoMeshModule::runOnce()
         burst_next = stepBurstStateMachine(now);
     }
 
+    /* Phase 3: Poll radio-side DM NACK / RADIO_ONLY ACK timers (zero wakeups when idle) */
+    const bool suppress_burst_tx = (burst_.phase == BURST_RX_ACTIVE || burst_.phase == BURST_RX_WAIT_PING);
+    pm_dm_action_t dm_act = {};
+    uint32_t dm_next_ms = 0u;
+    bool burst_needs_ack_tail = false;
+    if (pm_dm_tracker_poll(&dm_tracker_, isBlipHopClientConnected(), suppress_burst_tx, now,
+                           &dm_act, &dm_next_ms, &burst_needs_ack_tail)) {
+        sendRadioDmAckAction(dm_act);
+    } else if (burst_needs_ack_tail && burst_.phase == BURST_RX_ACTIVE && burst_.is_direct) {
+        /* Fallback if BURST_OFFER(DONE) dropped on RF after seq == total - 1: enter ACK tail & emit now */
+        burst_.phase = BURST_RX_ACK_TAIL;
+        burst_.phase_deadline_ms = now + 700UL;
+        if (pm_dm_tracker_poll(&dm_tracker_, isBlipHopClientConnected(), false, now,
+                               &dm_act, &dm_next_ms, nullptr)) {
+            sendRadioDmAckAction(dm_act);
+        }
+        if (burst_next > 60) burst_next = 60;
+    }
+    const int32_t dm_next = (dm_next_ms > 0u) ? (int32_t)((dm_next_ms > 60000u) ? 60000u : dm_next_ms) : INT32_MAX;
+    int32_t next_ms = (burst_next < dm_next) ? burst_next : dm_next;
+
     if (!temp_active_) {
         scan_probe_window_active_ = false;
         scan_probe_saw_tx_ = false;
-        return burst_next;
+        return next_ms;
     }
 
     /* Close brief single-probe TX window as soon as the probe finishes TX or window expires */
@@ -343,7 +463,7 @@ int32_t PictoMeshModule::runOnce()
             temp_next = INT32_MAX;
         }
     }
-    return (burst_next < temp_next) ? burst_next : temp_next;
+    return (next_ms < temp_next) ? next_ms : temp_next;
 }
 
 void PictoMeshModule::sendLocalExtReply(uint16_t msg_id, const uint8_t *body, size_t body_len)
@@ -389,7 +509,7 @@ void PictoMeshModule::sendCapsReply(uint16_t req_msg_id)
     resp[0] = kExtCapsResp;
     resp[1] = 1u; /* protoVersion */
     uint8_t caps = (uint8_t)(kCapQuickPresetSwitch | kCapTempPresetScan | kCapScanProbe |
-                             kCapAirspaceSurvey | kCapBurstHop);
+                             kCapAirspaceSurvey | kCapDmRadioAck | kCapBurstHop);
 #ifdef MESHTASTIC_INCLUDE_INKHUD
     caps |= kCapVectorBasemap;
 #endif
@@ -885,6 +1005,8 @@ void PictoMeshModule::revertTempPreset(uint8_t reply_to_sub, uint16_t req_msg_id
 void PictoMeshModule::handleLocalExtControl(uint16_t req_msg_id, const uint8_t *body, size_t body_len)
 {
     if (!body || body_len < 1u) return;
+    /* Any valid local phone -> own-radio BlipHop EXT_CONTROL RPC confirms BlipHop is the active PhoneAPI client */
+    bliphop_client_connected_ = true;
     const uint8_t sub = body[0];
 
     if (sub == kExtCapsQuery) {
@@ -1742,6 +1864,15 @@ void PictoMeshModule::handleOtaBurstControl(const meshtastic_MeshPacket &mp, con
                 burst_.burst_id == burst_id && mp.from == burst_.peer_node) {
                 burst_.phase = BURST_RX_ACK_TAIL;
                 burst_.phase_deadline_ms = now_ms + (burst_.is_direct ? 700UL : 200UL);
+                /* Phase 3: Instant < 5ms fast-slot partial NACK rescue (even if phone is connected)
+                 * or RADIO_ONLY complete ACK (0x13) if no BlipHop phone is connected. */
+                if (burst_.is_direct && burst_.msg_id != 0u) {
+                    pm_dm_action_t act = {};
+                    if (pm_dm_tracker_on_burst_done(&dm_tracker_, mp.from, burst_.msg_id,
+                                                    isBlipHopClientConnected(), now_ms, &act)) {
+                        sendRadioDmAckAction(act);
+                    }
+                }
                 setIntervalFromNow(50);
             }
             return;
@@ -1953,6 +2084,7 @@ ProcessMessage PictoMeshModule::handleReceived(const meshtastic_MeshPacket &mp)
                                      : 4500UL;
         burst_.phase_deadline_ms = now_ms + idle_ms;
     }
+    observeInboundDmForRadioAck(mp, bytes, len, now_ms);
     const bool is_priv_ch = isPrivateEncryptedChannel(mp.channel);
 
     pm_ingest_result_t res = pm_reasm_ingest(

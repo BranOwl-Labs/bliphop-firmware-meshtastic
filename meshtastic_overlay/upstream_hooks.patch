@@ -223,6 +223,30 @@ index adf2b42..8e530c2 100644
      uint32_t lastNodeDbSave = 0;    // when we last saved our db to flash
      uint32_t lastBackupAttempt = 0; // when we last tried a backup automatically or manually
      uint32_t lastSort = 0;          // When last sorted the nodeDB
+diff --git a/src/mesh/PhoneAPI.cpp b/src/mesh/PhoneAPI.cpp
+index 6c2639c..d808f01 100644
+--- a/src/mesh/PhoneAPI.cpp
++++ b/src/mesh/PhoneAPI.cpp
+@@ -18,6 +18,9 @@
+ #include "concurrency/LockGuard.h"
+ #include "main.h"
+ #include "modules/NodeInfoModule.h"
++#ifdef USE_PICTOMESH
++#include "modules/PictoMeshModule.h"
++#endif
+ #include "xmodem.h"
+ 
+ #if FromRadio_size > MAX_TO_FROM_RADIO_SIZE
+@@ -124,6 +127,9 @@ void PhoneAPI::close()
+         service->api_state = service->STATE_DISCONNECTED;
+     else if (service->api_state == service->STATE_ETH && api_type == TYPE_ETH)
+         service->api_state = service->STATE_DISCONNECTED;
++#ifdef USE_PICTOMESH
++    PictoMeshModule::onPhoneApiDisconnected();
++#endif
+ 
+     if (state != STATE_SEND_NOTHING) {
+         state = STATE_SEND_NOTHING;
 diff --git a/src/mesh/RadioLibInterface.cpp b/src/mesh/RadioLibInterface.cpp
 index 335e76a..8f39c3d 100644
 --- a/src/mesh/RadioLibInterface.cpp

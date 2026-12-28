@@ -20,6 +20,7 @@
 #include "concurrency/OSThread.h"
 #include "pm_types.h"
 #include "pm_basemap.h"
+#include "pm_dm_ack.h"
 #include "pm_reasm.h"
 #include "pm_render.h"
 
@@ -82,6 +83,9 @@ class PictoMeshModule : public SinglePortModule, private concurrency::OSThread
 
     /** Returns true when the radio is currently hopped onto a transient RAM-only burst preset/slot. */
     static bool isBurstActive();
+
+    /** Called from PhoneAPI::close() whenever a BLE/WiFi/Serial client disconnects. */
+    static void onPhoneApiDisconnected();
 
     /**
      * Router::send() gate while hopped onto a transient burst slot:
@@ -162,6 +166,9 @@ class PictoMeshModule : public SinglePortModule, private concurrency::OSThread
     void recordAirspacePacket(const meshtastic_MeshPacket *p, bool is_duplicate, uint32_t toa_ms);
     bool checkReconfigureHealth(meshtastic_CriticalErrorCode prev_err, uint32_t prev_err_addr);
     void revertTempPreset(uint8_t reply_to_sub, uint16_t req_msg_id, bool notify_phone);
+    bool isBlipHopClientConnected() const;
+    void observeInboundDmForRadioAck(const meshtastic_MeshPacket &mp, const uint8_t *bytes, size_t len, uint32_t now_ms);
+    void sendRadioDmAckAction(const pm_dm_action_t &action);
 
     struct AirspaceCounters {
         uint32_t started_ms = 0;
@@ -276,6 +283,10 @@ class PictoMeshModule : public SinglePortModule, private concurrency::OSThread
 
     BurstState burst_;
     bool burst_policy_enabled_ = true;
+
+    /* Phase 3: 224 B static RAM tracker for radio-side DM partial NACK (0x01) & RADIO_ONLY ACK (0x13) */
+    pm_dm_tracker_t dm_tracker_;
+    bool bliphop_client_connected_ = false;
 };
 
 #endif /* USE_PICTOMESH */
