@@ -964,14 +964,58 @@ static bool fb_get_px(const pm_canvas_t *c, int x, int y) {
     return (c->fb[idx] & (uint8_t)(0x80u >> (x & 7))) != 0u;
 }
 
+static bool fill_pattern_sample(uint8_t pattern_id, int x, int y) {
+    /* Exact 1-bit repeating masks matching Android FillPatternCatalog.kt (IDs 1..5). */
+    switch (pattern_id) {
+        case 1u: { /* Crosshatch (6x6) */
+            static const uint8_t rows[6] = { 0x21u, 0x12u, 0x0Cu, 0x0Cu, 0x12u, 0x21u };
+            int px = x % 6; if (px < 0) px += 6;
+            int py = y % 6; if (py < 0) py += 6;
+            return ((rows[py] >> (5 - px)) & 1u) != 0u;
+        }
+        case 2u: { /* Stripes (4x4, 2px on / 2px off) */
+            return (y & 2) == 0;
+        }
+        case 3u: { /* Polka Dots (8x8) */
+            static const uint8_t rows[8] = { 0x60u, 0xF0u, 0xF0u, 0x60u, 0x06u, 0x0Fu, 0x0Fu, 0x06u };
+            int px = x & 7;
+            int py = y & 7;
+            return ((rows[py] >> (7 - px)) & 1u) != 0u;
+        }
+        case 4u: { /* Brick (8x8) */
+            static const uint8_t rows[8] = { 0x7Fu, 0x7Fu, 0x7Fu, 0x00u, 0xF7u, 0xF7u, 0xF7u, 0x00u };
+            int px = x & 7;
+            int py = y & 7;
+            return ((rows[py] >> (7 - px)) & 1u) != 0u;
+        }
+        case 5u: { /* Sparkles (12x12) */
+            static const uint16_t rows[12] = {
+                0x100u, 0x100u, 0x7C0u, 0x104u, 0x100u, 0x000u,
+                0x004u, 0x004u, 0x01Fu, 0x204u, 0x004u, 0x000u
+            };
+            int px = x % 12; if (px < 0) px += 12;
+            int py = y % 12; if (py < 0) py += 12;
+            return ((rows[py] >> (11 - px)) & 1u) != 0u;
+        }
+        default:
+            return false;
+    }
+}
+
 static void render_fill(
     pm_canvas_t *c,
     const pm_canvas_meta_t *meta,
     const uint8_t *data,
     uint8_t data_len,
-    bool dark_bg
+    bool dark_bg,
+    pm_scratch_t *scratch
 ) {
-    if (data_len < 4u) return;
+    if (data_len < 4u || !scratch) return;
+    uint8_t pattern_id = (data_len >= 5u) ? data[4] : 0u;
+    /* 1-bit E-Ink legibility: skip 100% solid fills (patternId == 0) and unknown future patterns
+     * so colored solid fills never turn into solid black blobs that obliterate pen linework. */
+    if (pattern_id < 1u || pattern_id > 5u) return;
+
     int sx = map_x(c, meta, (int)data[0]);
     int sy = map_y(c, meta, (int)data[1]);
     uint16_t color565 = (uint16_t)(((uint16_t)data[2] << 8) | data[3]);
@@ -984,6 +1028,11 @@ static void render_fill(
     bool seed_ink = fb_get_px(c, sx, sy);
     if (seed_ink == target_ink) return;
 
+    /* Reuse scratch->jbig_1bpp.probs (2,048 B at tail of 10,240 B union, unused after JBIG decode)
+     * as the 1,952 B flood-fill visited mask — 0 B extra RAM and preserves decoded Mini-JBIG planes! */
+    uint8_t *visited_mask = (uint8_t *)scratch->jbig_1bpp.probs;
+    memset(visited_mask, 0, PM_CANVAS_FB_BYTES);
+
     /* Bounded stack-based scanline flood fill (512 B stack, zero malloc) */
     uint16_t stack_xy[256];
     int sp = 0;
@@ -994,18 +1043,34 @@ static void render_fill(
         int x = (int)(pt & 0xFFu);
         int y = (int)(pt >> 8);
         if (x < x_min || x > x_max || y < y_min || y > y_max) continue;
+        size_t row_off = (size_t)y * PM_CANVAS_ROW_BYTES;
+        if ((visited_mask[row_off + (size_t)(x >> 3)] & (uint8_t)(0x80u >> (x & 7))) != 0u) continue;
         if (fb_get_px(c, x, y) != seed_ink) continue;
+
         int lx = x;
-        while (lx > x_min && fb_get_px(c, lx - 1, y) == seed_ink) lx--;
+        while (lx > x_min &&
+               (visited_mask[row_off + (size_t)((lx - 1) >> 3)] & (uint8_t)(0x80u >> ((lx - 1) & 7))) == 0u &&
+               fb_get_px(c, lx - 1, y) == seed_ink) {
+            lx--;
+        }
         int rx = x;
-        while (rx < x_max && fb_get_px(c, rx + 1, y) == seed_ink) rx++;
+        while (rx < x_max &&
+               (visited_mask[row_off + (size_t)((rx + 1) >> 3)] & (uint8_t)(0x80u >> ((rx + 1) & 7))) == 0u &&
+               fb_get_px(c, rx + 1, y) == seed_ink) {
+            rx++;
+        }
         bool up_pushed = false;
         bool dn_pushed = false;
         for (int cx = lx; cx <= rx; cx++) {
-            fb_set_px(c, cx, y, target_ink);
+            visited_mask[row_off + (size_t)(cx >> 3)] |= (uint8_t)(0x80u >> (cx & 7));
+            if (fill_pattern_sample(pattern_id, cx - x_min, y - y_min)) {
+                fb_set_px(c, cx, y, target_ink);
+            }
             visited++;
             if (y > y_min) {
-                bool up_ok = (fb_get_px(c, cx, y - 1) == seed_ink);
+                size_t up_off = (size_t)(y - 1) * PM_CANVAS_ROW_BYTES;
+                bool up_ok = ((visited_mask[up_off + (size_t)(cx >> 3)] & (uint8_t)(0x80u >> (cx & 7))) == 0u) &&
+                             (fb_get_px(c, cx, y - 1) == seed_ink);
                 if (up_ok && !up_pushed && sp < 256) {
                     stack_xy[sp++] = (uint16_t)(((uint16_t)(y - 1) << 8) | (uint16_t)cx);
                     up_pushed = true;
@@ -1014,7 +1079,9 @@ static void render_fill(
                 }
             }
             if (y < y_max) {
-                bool dn_ok = (fb_get_px(c, cx, y + 1) == seed_ink);
+                size_t dn_off = (size_t)(y + 1) * PM_CANVAS_ROW_BYTES;
+                bool dn_ok = ((visited_mask[dn_off + (size_t)(cx >> 3)] & (uint8_t)(0x80u >> (cx & 7))) == 0u) &&
+                             (fb_get_px(c, cx, y + 1) == seed_ink);
                 if (dn_ok && !dn_pushed && sp < 256) {
                     stack_xy[sp++] = (uint16_t)(((uint16_t)(y + 1) << 8) | (uint16_t)cx);
                     dn_pushed = true;
@@ -1221,7 +1288,7 @@ pm_status_t pm_render_slot(
                 break;
 
             case PM_OP_FILL:
-                render_fill(canvas, &slot->meta, data, rec->data_len, dark_bg);
+                render_fill(canvas, &slot->meta, data, rec->data_len, dark_bg, scratch);
                 break;
 
             case PM_OP_FRAME_DELTA:

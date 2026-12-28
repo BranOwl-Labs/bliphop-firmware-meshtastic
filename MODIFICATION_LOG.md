@@ -1,7 +1,7 @@
 # Meshtastic Stock Firmware Modification Log
 
 > **Upstream Base:** `meshtastic/firmware` `v2.7.26.54e0d8d` (`.meshtastic-upstream`)
-> **Snapshot Diffstat:** `27` stock files modified (`+1,383 / -509`) + `6` standalone overlay C++ files + `lib/bliphop_core/` C99 library
+> **Snapshot Diffstat:** `32` stock files modified + `6` standalone overlay C++ files + `lib/bliphop_core/` C99 library
 > **Related Docs:** [README.md](README.md) · [PORTING_AND_HAZARDS.md](PORTING_AND_HAZARDS.md)
 
 This document is the single source of truth for every modification made to stock Meshtastic firmware, how it is stored and applied by [`tools/apply_overlay.py`](tools/apply_overlay.py), and which changes are clean upstream PR candidates for `meshtastic/firmware`.
@@ -23,6 +23,7 @@ Files fall into three storage buckets:
 | 1 | `src/platform/nrf52/NRF52Bluetooth.cpp` | BLE BAS & `ToRadio` fix | **Upstream patch** | **PR candidate** (rebase on `develop`) | `+78 / -6` |
 | 2 | `src/nimble/NimbleBluetooth.cpp` | BLE BAS & `ToRadio` fix (ESP32) | **Upstream patch** | **PR candidate** (`ToRadio` + throttle; rebase on `develop`) | `+60 / -6` |
 | 3 | `src/Power.cpp`, `src/main.{h,cpp}`, `src/mesh/NodeDB.{h,cpp}`, `src/modules/AdminModule.cpp`, `src/platform/nrf52/BLEDfuSecure.cpp` | Push battery `%` to BLE + DFU/reboot/6h NodeDB & InkHUD persistence flush | **Upstream patch** | **PR candidate** (DFU/reboot/6h flush); battery push already upstream | `+92 / -4` |
+| 3b | `src/modules/TextMessageModule.{h,cpp}`, `src/modules/ExternalNotificationModule.cpp`, `src/mesh/MeshService.cpp`, `src/graphics/niche/InkHUD/Applets/User/ThreadedMessage/ThreadedMessageApplet.cpp` | Suppress local UI/buzzer alerts for orphaned emoji tapbacks (still forwarded to PhoneAPI) | **Upstream patch** | **PR candidate** (clean, zero extra RAM) | `+44 / -3` |
 | 4 | `src/graphics/niche/InkHUD/Applets/System/BatteryIcon/BatteryIconApplet.{h,cpp}` | Hysteresis + `+` charging icon | **Overlay-mirrored** | **Ready** (0 conflicts on `develop`) | `+31 / -11` |
 | 5 | `src/graphics/niche/InkHUD/Applets/User/Positions/PositionsApplet.{h,cpp}` | `60 s` map refresh cooldown | **Overlay-mirrored** | **Ready** (0 conflicts on `develop`) | `+12 / -3` |
 | 6 | `src/mesh/SX126xInterface.cpp` | `reconfigure()` `0x8B5` + burst guard | **Upstream patch** | **Already upstream** (`0x8B5`); burst guard BlipHop-only | `+15 / -1` |
@@ -37,7 +38,7 @@ Files fall into three storage buckets:
 | 15 | `userPrefs.jsonc` | OEM branding prefs | **Overlay-mirrored** | BlipHop only | `+5 / -5` |
 | 16 | `src/graphics/niche/InkHUD/Applets/System/Logo/LogoApplet.cpp` | OEM logo on shutdown too | **Overlay-mirrored** | BlipHop only | `+31 / -27` |
 
-*(Rows 1–16 represent **`27` individual stock files** when `.h`/`.cpp` pairs and grouped persistence files are counted separately.)*
+*(Rows 1–16 represent **`32` individual stock files** when `.h`/`.cpp` pairs and grouped persistence/tapback files are counted separately.)*
 
 ---
 
@@ -77,7 +78,15 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
     - `Power::reboot()` and `AdminModule` (`enter_dfu_mode_request`) flush dirty `NodeDB`, `messageStore` (when `HAS_SCREEN`), and `notifyReboot` (saving InkHUD `MessageStore` + `latestMessage`) before resetting.
     - `BLEDfuSecure.cpp` defers the `NRF_POWER->GPREGRET = 0xB1; NVIC_SystemReset();` jump by `150 ms` to `Power::powerCommandsCheck()` on the main loop (`dfuRebootAtMsec` + `runASAP = true`), so LittleFS/SPI flushes execute safely outside the SoftDevice GATT callback while preserving bootloader `peer_data @0x20007F80`.
 
-#### 3. `src/mesh/SX126xInterface.cpp` *(5-line `reconfigure()` hunk is upstreamable)*
+#### 3. `src/modules/TextMessageModule.{h,cpp}`, `src/modules/ExternalNotificationModule.cpp`, `src/mesh/MeshService.cpp`, `src/graphics/niche/InkHUD/Applets/User/ThreadedMessage/ThreadedMessageApplet.cpp`
+- **Issue — Orphaned Meshtastic emoji tapbacks (`decoded.emoji != 0 && decoded.reply_id != 0`) trigger radio alarms and overwrite InkHUD messages:**
+  - *Stock behavior:* When a node receives a Port 1 emoji tapback reacting to an older or unheard message whose `reply_id` was never seen by this radio, `ExternalNotificationModule` still rings the piezo buzzer/alarm and `TextMessageModule` / InkHUD (`Events`, `NotificationApplet`, `AllMessageApplet`, `DMApplet`, `ThreadedMessageApplet`) still wakes the screen and displays a standalone emoji (e.g. `👎`) with no parent message context.
+  - *Modification:*
+    - Added `TextMessageModule::recordPacketId(uint32_t id)` and `TextMessageModule::isOrphanedTapback(const meshtastic_MeshPacket &mp)` (checks `decoded.emoji != 0 && decoded.reply_id != 0 && !recentlySeen(mp.decoded.reply_id)` against the existing 50-entry `textPacketList` ring buffer; zero extra RAM).
+    - `MeshService::sendToMesh()` calls `recordPacketId()` for outgoing non-emoji text payloads so tapbacks reacting to our own recently sent messages are recognized as non-orphaned.
+    - `TextMessageModule::handleReceived()`, `ExternalNotificationModule::handleReceived()`, and `InkHUD::ThreadedMessageApplet::handleReceived()` suppress local UI/screen-wake/buzzer notifications for orphaned tapbacks while returning `ProcessMessage::CONTINUE` so PhoneAPI / BLE still delivers the packet to connected phone apps (which may have the older parent message in persistent history).
+
+#### 4. `src/mesh/SX126xInterface.cpp` *(5-line `reconfigure()` hunk is upstreamable)*
 - **Issue — Live `reconfigure()` silently drops RX sensitivity:**
   - *Modification:* Re-applies `lora.setRxBoostedGainMode(config.lora.sx126x_rx_boosted_gain)` and undocumented register `0x8B5` bit 0 (with `LOG_WARN` on SPI error) inside `SX126xInterface::reconfigure()`.
   - *(BlipHop-only hunk in the same file: `#ifdef USE_PICTOMESH` check in `resetAGC()` to avoid resetting AGC mid-burst.)*
@@ -134,6 +143,17 @@ These fixes resolve real bugs in stock Meshtastic `v2.7.26` and benefit all user
 ---
 
 ## 3. Chronological Changelog
+
+### 2026-12-27 — 1-Bit E-Ink Pattern Fills (`OP_FILL`) & Orphaned Emoji Tapback Suppression (`v2.7.26-bliphop.7`)
+- **Upstream Orphaned Tapback Fix (`TextMessageModule.{h,cpp}`, `ExternalNotificationModule.cpp`, `MeshService.cpp`, `ThreadedMessageApplet.cpp`):**
+  - Suppresses local buzzer/alarm (`ExternalNotificationModule`), screen wake, OLED `MessageStore`, and InkHUD notifications/applets (`Events`, `NotificationApplet`, `AllMessageApplet`, `DMApplet`, `ThreadedMessageApplet`) for incoming Port 1 emoji tapbacks (`decoded.emoji != 0 && decoded.reply_id != 0`) whose target `reply_id` is not in `TextMessageModule`'s 50-entry recent text cache (including our own recently sent text IDs recorded in `MeshService::sendToMesh()`).
+  - Always returns `ProcessMessage::CONTINUE` and keeps `recordPacketId(mp.id)` for `FloodingRouter` deduplication so PhoneAPI / BLE still forwards the packet to BlipHop / Meshtastic mobile clients unchanged.
+- **1-Bit E-Ink `OP_FILL` Policy (`lib/bliphop_core/src/pm_render.c`, `test_bliphop_core.c`):**
+  - Skips 100% solid fills (`patternId == 0`) on monochrome e-ink so pen strokes stay legible instead of flooding black, while rendering all 5 repeating 1-bit pattern fills (`Crosshatch 6×6`, `Stripes 4×4`, `Polka Dots 8×8`, `Brick 8×8`, `Sparkles 12×12`) using `scratch->jbig_1bpp.probs` (`0 B` extra static RAM).
+- **Verification:** `test_bliphop_core` & `test_pm_wall` (`126/126`) pass under `-std=c99 -Wall -Wextra -Werror`; PlatformIO builds pass for `heltec-mesh-pocket-5000-inkhud` (`RAM 53.8%` `133,764 B`, `Flash 87.4%` `712,576 B`) and `tracker-t1000-e` (`RAM 50.4%` `125,500 B`, `Flash 63.4%` `516,540 B`).
+
+### 2026-12-27 — InkHUD `PictoMeshApplet` Split Layout & UTF-8 Emoji Rendering (`v2.7.26-bliphop.6`)
+- **`PictoMeshApplet.cpp`, `PictoMeshModule.{h,cpp}`:** Fixed `€`/`Ÿ` mojibake by running `parse()` on sender labels and transcripts; split pure text / `[Voice Xs]` messages into full-width Format (1) (top metadata bar + body) and drawings/photos/remixes into Format (2) (metadata left + full-height `122×122` canvas right, stripped redundant `#msgId` and `OK`).
 
 ### 2026-12-27 — DFU/Reboot & 6h `NodeDB` Persistence Flush, `BURST_RX_ACTIVE` Guard & `OP_BASE_REF` Remix Badge (`v2.7.26-bliphop.5`)
 - **Upstream Persistence Fix (`Power.cpp`, `main.{h,cpp}`, `NodeDB.{h,cpp}`, `AdminModule.cpp`, `BLEDfuSecure.cpp`):**
@@ -204,6 +224,7 @@ Audited **2026-12-25** against `meshtastic/firmware` `develop` (`566e23b`, `1,46
 
 ### Not Implemented Upstream (Clean PR Candidates)
 - **DFU / Reboot Persistence & 6h Dirty `NodeDB` Flush (`Power.cpp`, `main.{h,cpp}`, `NodeDB.{h,cpp}`, `AdminModule.cpp`, `BLEDfuSecure.cpp`):** Prevents firmware reflashes (BLE/USB DFU) and reboots from losing throttled `NodeDB` peers and RAM-only InkHUD message history.
+- **Orphaned Emoji Tapback Suppression (`TextMessageModule.{h,cpp}`, `ExternalNotificationModule.cpp`, `MeshService.cpp`, `ThreadedMessageApplet.cpp`):** Prevents stray Port 1 emoji reactions (`decoded.emoji != 0 && decoded.reply_id != 0`) to unseen messages from ringing buzzers or overwriting InkHUD screens while keeping PhoneAPI forwarding intact.
 - **`BatteryIconApplet.{h,cpp}`:** `0` upstream commits since `54e0d8d`; applies cleanly onto `develop` (`±2%` hysteresis + `+` charging icon).
 - **`PositionsApplet.{h,cpp}`:** `0` upstream commits since `54e0d8d`; applies cleanly onto `develop` (`60 s` refresh cooldown + closes upstream's `// Todo` on `requestAutoshow()`).
 - **`AppletFont.cpp` & `Applet.{h,cpp}` (`16×16` open-licensed inline emojis):** Upstream `AppletFont.cpp` still maps only ~24 emojis to `0x01..0x1F` (`0` commits since `54e0d8d`). To PR standalone, decouple `pm_emoji.*` from `USE_PICTOMESH` and adapt `Applet.cpp`'s `NodeInfoLite` accessors (`nodeInfoLiteHasUser(node)` / `node->short_name`).
@@ -221,6 +242,7 @@ Audited **2026-12-25** against `meshtastic/firmware` `develop` (`566e23b`, `1,46
 4. **PR 4 — InkHUD `PositionsApplet` `60 s` cooldown + no background `requestAutoshow()`** (`PositionsApplet.{h,cpp}`)
 5. *(Optional quick bugfix)* **PR 5 — InkHUD `MapApplet` `hop_limit == 0` div-by-zero guard** (`MapApplet.cpp:1096`)
 6. **PR 6 — DFU / Reboot `NodeDB` & InkHUD persistence flush + 6h dirty `NodeDB` flush** (`Power.cpp`, `main.{h,cpp}`, `NodeDB.{h,cpp}`, `AdminModule.cpp`, `BLEDfuSecure.cpp`)
+7. **PR 7 — Suppress local buzzer/UI notifications for orphaned emoji tapbacks** (`TextMessageModule.{h,cpp}`, `ExternalNotificationModule.cpp`, `MeshService.cpp`, `ThreadedMessageApplet.cpp`)
 
 ---
 
@@ -228,12 +250,14 @@ Audited **2026-12-25** against `meshtastic/firmware` `develop` (`566e23b`, `1,46
 
 When rebasing `.meshtastic-upstream` onto a newer Meshtastic tag:
 
-1. Refresh `meshtastic_overlay/upstream_hooks.patch` from the 16 upstream-only files before checking out the new tag:
+1. Refresh `meshtastic_overlay/upstream_hooks.patch` from the 21 upstream-only files before checking out the new tag:
    ```powershell
    git -C .meshtastic-upstream diff --output=meshtastic_overlay/upstream_hooks.patch -- `
      src/Power.cpp `
+     src/graphics/niche/InkHUD/Applets/User/ThreadedMessage/ThreadedMessageApplet.cpp `
      src/main.cpp `
      src/main.h `
+     src/mesh/MeshService.cpp `
      src/mesh/NodeDB.cpp `
      src/mesh/NodeDB.h `
      src/mesh/RadioLibInterface.cpp `
@@ -241,7 +265,10 @@ When rebasing `.meshtastic-upstream` onto a newer Meshtastic tag:
      src/mesh/Router.cpp `
      src/mesh/SX126xInterface.cpp `
      src/modules/AdminModule.cpp `
+     src/modules/ExternalNotificationModule.cpp `
      src/modules/Modules.cpp `
+     src/modules/TextMessageModule.cpp `
+     src/modules/TextMessageModule.h `
      src/nimble/NimbleBluetooth.cpp `
      src/platform/nrf52/BLEDfuSecure.cpp `
      src/platform/nrf52/NRF52Bluetooth.cpp `

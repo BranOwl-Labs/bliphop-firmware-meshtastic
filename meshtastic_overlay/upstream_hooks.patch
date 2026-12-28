@@ -66,6 +66,29 @@ index ef1143d..d48d5b8 100644
  #ifdef DEBUG_HEAP
      if (lastheap != memGet.getFreeHeap()) {
          // Use stack-allocated buffer to avoid heap allocations in monitoring code
+diff --git a/src/graphics/niche/InkHUD/Applets/User/ThreadedMessage/ThreadedMessageApplet.cpp b/src/graphics/niche/InkHUD/Applets/User/ThreadedMessage/ThreadedMessageApplet.cpp
+index 01bdc22..7b96d7a 100644
+--- a/src/graphics/niche/InkHUD/Applets/User/ThreadedMessage/ThreadedMessageApplet.cpp
++++ b/src/graphics/niche/InkHUD/Applets/User/ThreadedMessage/ThreadedMessageApplet.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "RTC.h"
+ #include "mesh/NodeDB.h"
++#include "modules/TextMessageModule.h"
+ 
+ using namespace NicheGraphics;
+ 
+@@ -198,6 +199,10 @@ ProcessMessage InkHUD::ThreadedMessageApplet::handleReceived(const meshtastic_Me
+     if (mp.to != NODENUM_BROADCAST)
+         return ProcessMessage::CONTINUE;
+ 
++    // Abort if this is an orphaned emoji tapback (target message not in recent cache)
++    if (textMessageModule && textMessageModule->isOrphanedTapback(mp))
++        return ProcessMessage::CONTINUE;
++
+     // Extract info into our slimmed-down "StoredMessage" type
+     MessageStore::Message newMessage;
+     newMessage.timestamp = getValidTime(RTCQuality::RTCQualityDevice, true); // Current RTC time
 diff --git a/src/main.cpp b/src/main.cpp
 index 084dd29..1883b5b 100644
 --- a/src/main.cpp
@@ -90,6 +113,29 @@ index 8d1b782..96c3559 100644
  extern bool suppressRebootBanner;
  
  extern uint32_t serialSinceMsec;
+diff --git a/src/mesh/MeshService.cpp b/src/mesh/MeshService.cpp
+index 952a6d2..333a295 100644
+--- a/src/mesh/MeshService.cpp
++++ b/src/mesh/MeshService.cpp
+@@ -19,6 +19,7 @@
+ #include "modules/NodeInfoModule.h"
+ #include "modules/PositionModule.h"
+ #include "modules/RoutingModule.h"
++#include "modules/TextMessageModule.h"
+ #include "power.h"
+ #include <assert.h>
+ #include <string>
+@@ -247,6 +248,10 @@ ErrorCode MeshService::sendQueueStatusToPhone(const meshtastic_QueueStatus &qs,
+ void MeshService::sendToMesh(meshtastic_MeshPacket *p, RxSource src, bool ccToPhone)
+ {
+     uint32_t mesh_packet_id = p->id;
++    if (textMessageModule && p->which_payload_variant == meshtastic_MeshPacket_decoded_tag && isTextPayload(p) &&
++        p->decoded.emoji == 0) {
++        textMessageModule->recordPacketId(mesh_packet_id);
++    }
+     nodeDB->updateFrom(*p); // update our local DB for this packet (because phone might have sent position packets etc...)
+ 
+     // Note: We might return !OK if our fifo was full, at that point the only option we have is to drop it
 diff --git a/src/mesh/NodeDB.cpp b/src/mesh/NodeDB.cpp
 index 8b47c10..52db13e 100644
 --- a/src/mesh/NodeDB.cpp
@@ -338,6 +384,30 @@ index 6c8438b..d082086 100644
          enterDfuMode();
  #endif
          break;
+diff --git a/src/modules/ExternalNotificationModule.cpp b/src/modules/ExternalNotificationModule.cpp
+index 0a1c4a6..4761ba9 100644
+--- a/src/modules/ExternalNotificationModule.cpp
++++ b/src/modules/ExternalNotificationModule.cpp
+@@ -22,6 +22,7 @@
+ #include "configuration.h"
+ #include "main.h"
+ #include "mesh/generated/meshtastic/rtttl.pb.h"
++#include "modules/TextMessageModule.h"
+ #include <Arduino.h>
+ 
+ #if defined(HAS_RGB_LED)
+@@ -365,6 +366,11 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
+     // Trigger external notification if enabled and not muted; isSilenced is from temporary mute toggles
+     if (moduleConfig.external_notification.enabled && !isSilenced) {
+         if (!isFromUs(&mp)) {
++            if (textMessageModule && textMessageModule->isOrphanedTapback(mp)) {
++                LOG_DEBUG("ExternalNotificationModule: skipping orphaned emoji tapback reply_id=0x%x",
++                          mp.decoded.reply_id);
++                return ProcessMessage::CONTINUE;
++            }
+             // Check if the message contains a bell character. Don't do this loop for every pin, just once.
+             auto &p = mp.decoded;
+             bool containsBell = false;
 diff --git a/src/modules/Modules.cpp b/src/modules/Modules.cpp
 index 64e90c9..6a92de8 100644
 --- a/src/modules/Modules.cpp
@@ -368,6 +438,65 @@ index 64e90c9..6a92de8 100644
  #if !MESHTASTIC_EXCLUDE_TRACEROUTE
      traceRouteModule = new TraceRouteModule();
  #endif
+diff --git a/src/modules/TextMessageModule.cpp b/src/modules/TextMessageModule.cpp
+index d94701c..24e0183 100644
+--- a/src/modules/TextMessageModule.cpp
++++ b/src/modules/TextMessageModule.cpp
+@@ -17,9 +17,17 @@ ProcessMessage TextMessageModule::handleReceived(const meshtastic_MeshPacket &mp
+     auto &p = mp.decoded;
+     LOG_INFO("Received text msg from=0x%0x, id=0x%x, msg=%.*s", mp.from, mp.id, p.payload.size, p.payload.bytes);
+ #endif
+-    // add packet ID to the rolling list of packets
+-    textPacketList[textPacketListIndex] = mp.id;
+-    textPacketListIndex = (textPacketListIndex + 1) % TEXT_PACKET_LIST_SIZE;
++    // Check orphaned emoji tapback BEFORE adding mp.id to textPacketList
++    const bool orphanedTapback = isOrphanedTapback(mp);
++
++    // Add packet ID to the rolling list of packets (keeps FloodingRouter dedup intact)
++    recordPacketId(mp.id);
++
++    if (orphanedTapback) {
++        LOG_DEBUG("Suppressing local UI/notification for orphaned emoji tapback id=0x%x reply_id=0x%x", mp.id,
++                  mp.decoded.reply_id);
++        return ProcessMessage::CONTINUE; // Still forward to PhoneAPI / connected client
++    }
+ 
+     // We only store/display messages destined for us.
+     devicestate.rx_text_message = mp;
+@@ -59,4 +67,19 @@ bool TextMessageModule::recentlySeen(uint32_t id)
+         }
+     }
+     return false;
++}
++
++void TextMessageModule::recordPacketId(uint32_t id)
++{
++    if (id == 0 || recentlySeen(id)) {
++        return;
++    }
++    textPacketList[textPacketListIndex] = id;
++    textPacketListIndex = (textPacketListIndex + 1) % TEXT_PACKET_LIST_SIZE;
++}
++
++bool TextMessageModule::isOrphanedTapback(const meshtastic_MeshPacket &mp)
++{
++    return mp.which_payload_variant == meshtastic_MeshPacket_decoded_tag && mp.decoded.emoji != 0 &&
++           mp.decoded.reply_id != 0 && !recentlySeen(mp.decoded.reply_id);
+ }
+\ No newline at end of file
+diff --git a/src/modules/TextMessageModule.h b/src/modules/TextMessageModule.h
+index 42900a7..c54c805 100644
+--- a/src/modules/TextMessageModule.h
++++ b/src/modules/TextMessageModule.h
+@@ -21,6 +21,8 @@ class TextMessageModule : public SinglePortModule, public Observable<const mesht
+     TextMessageModule() : SinglePortModule("text", meshtastic_PortNum_TEXT_MESSAGE_APP) {}
+ 
+     bool recentlySeen(uint32_t id);
++    void recordPacketId(uint32_t id);
++    bool isOrphanedTapback(const meshtastic_MeshPacket &mp);
+ 
+   protected:
+     /** Called to handle a particular incoming message
 diff --git a/src/nimble/NimbleBluetooth.cpp b/src/nimble/NimbleBluetooth.cpp
 index d4cb1d9..afdc399 100644
 --- a/src/nimble/NimbleBluetooth.cpp

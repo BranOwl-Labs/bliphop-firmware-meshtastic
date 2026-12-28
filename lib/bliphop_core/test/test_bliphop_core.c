@@ -662,6 +662,47 @@ int main(void) {
         printf("[PASS] OP_BASE_REF (0x0D) InkHUD remix placeholder badge (%d center ink px, OP_FILL blocked)\n", center_ink);
     }
 
+    /* 1-bit E-Ink OP_FILL policy: solid fills (patternId == 0) are skipped for legibility,
+     * while pattern fills (patternId == 1..5) render crisp 1-bit repeating masks. */
+    {
+        /* 1. Solid fill (patternId = 0) must leave blank canvas completely white */
+        pm_reasm_init(&g_reasm);
+        uint8_t pkt[48];
+        size_t p = 0u;
+        pkt[p++] = 0x50u; pkt[p++] = 0x4Du;
+        pkt[p++] = (uint8_t)(1u << 6);
+        pkt[p++] = 0x00u; pkt[p++] = 0x78u;
+        pkt[p++] = 0u; pkt[p++] = 1u;
+        pkt[p++] = PM_OP_CANVAS_META; pkt[p++] = 2u;
+        pkt[p++] = PM_BG_PLAIN_WHITE; pkt[p++] = 0x00u;
+        pkt[p++] = PM_OP_FILL; pkt[p++] = 5u;
+        pkt[p++] = 64u; pkt[p++] = 64u; pkt[p++] = 0xF8u; pkt[p++] = 0x00u; pkt[p++] = 0u; /* Solid red */
+        pm_ingest_result_t res = pm_reasm_ingest(&g_reasm, &g_scratch, pkt, p, 0x11223344u, 0u, true, 2000u);
+        CHECK(res.status == PM_OK && res.slot_index >= 0 && res.is_complete);
+        CHECK(pm_render_slot(&g_reasm, res.slot_index, 0u, &g_scratch, &g_canvas) == PM_OK);
+        int solid_ink = 0;
+        for (uint16_t y = 0u; y < PM_CANVAS_H; y++)
+            for (uint16_t x = 0u; x < PM_CANVAS_W; x++)
+                if (pm_canvas_get_pixel(&g_canvas, x, y)) solid_ink++;
+        CHECK(solid_ink == 0);
+
+        /* 2. Pattern fill (patternId = 1 Crosshatch) must render sparse 1-bit pattern (~33% ink) */
+        pm_reasm_init(&g_reasm);
+        pkt[4] = 0x79u;
+        pkt[p - 1u] = 1u; /* Crosshatch */
+        res = pm_reasm_ingest(&g_reasm, &g_scratch, pkt, p, 0x11223344u, 0u, true, 2100u);
+        CHECK(res.status == PM_OK && res.slot_index >= 0 && res.is_complete);
+        CHECK(pm_render_slot(&g_reasm, res.slot_index, 0u, &g_scratch, &g_canvas) == PM_OK);
+        int pat_ink = 0;
+        for (uint16_t y = 0u; y < PM_CANVAS_H; y++)
+            for (uint16_t x = 0u; x < PM_CANVAS_W; x++)
+                if (pm_canvas_get_pixel(&g_canvas, x, y)) pat_ink++;
+        /* 122x122 = 14,884 px; Crosshatch has 12/36 = 33.3% ink (~4,960 px) */
+        CHECK(pat_ink > 3500 && pat_ink < 6500);
+        printf("[PASS] E-Ink OP_FILL policy: solid skipped (ink=%d), Crosshatch rendered (ink=%d/14884 px)\n",
+               solid_ink, pat_ink);
+    }
+
     printf("\nALL bliphop_core C99 TESTS PASSED!\n");
     return 0;
 }
